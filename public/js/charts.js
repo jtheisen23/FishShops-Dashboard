@@ -124,9 +124,15 @@ export function lineChart(el, { categories, series, format = (v) => v, axisForma
         name: s.name,
         type: 'line',
         data: s.data,
-        showSymbol: s.data.length === 1,
+        // Points with no neighbour on either side (a single week, a gap) get a
+        // dot; otherwise the line alone carries them.
+        showSymbol: true,
         symbol: 'circle',
-        symbolSize: 8,
+        symbolSize: (v, p) => {
+          const i = p.dataIndex;
+          const has = (j) => s.data[j] !== null && s.data[j] !== undefined;
+          return has(i) && !has(i - 1) && !has(i + 1) ? 8 : 0;
+        },
         lineStyle: { width: 2, type: s.dashed ? [5, 4] : 'solid', color: colorOf(s) },
         itemStyle: { color: colorOf(s), borderColor: t.surface, borderWidth: 2 },
         areaStyle: area && !s.dashed ? { color: colorOf(s), opacity: 0.08 } : undefined,

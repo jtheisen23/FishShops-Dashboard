@@ -1226,6 +1226,7 @@ export async function kitchen(ctx) {
   // has fewer than 4, use the 8 full weeks ending with the range's last full
   // week (as the labor report does).
   let { start, end } = ctx.q.current;
+  const pickedEnd = end;
   let weeks = fullWeeks(start, end);
   let widened = false;
   if (weeks.length < 4) {
@@ -1235,7 +1236,9 @@ export async function kitchen(ctx) {
     weeks = fullWeeks(start, end);
     widened = true;
   }
-  const data = await ctx.api('/api/kitchen', { start, end });
+  // Ticket times run to the picked end date, past the last full week, so a
+  // kitchen new to the KDS shows up before its first full week.
+  const data = await ctx.api('/api/kitchen', { start, end, tend: pickedEnd > end ? pickedEnd : end });
   const hasSales = !!data.sales;
   const span = `${weeks.length} weeks, ${fmtDate(start)} – ${fmtDate(end)}`;
   const excludedLabel = 'Register, GM, Chef & salaried excluded';
@@ -1371,13 +1374,16 @@ export async function kitchen(ctx) {
   if (tk) {
     const mins = (v) => (v === null || v === undefined ? '—' : `${fmt.dec1(v)} min`);
     const tkLocs = ids.filter((id) => tk.trend.some((r) => r.location_id === id));
+    const periodText = (r) => `${r.period_start === r.period_end ? fmtDate(r.period_start) : `${fmtDate(r.period_start)} – ${fmtDate(r.period_end)}`}${r.partial ? ' (so far)' : ''}`;
     if (tk.summary.length) {
       const rows = tk.summary
-        .map((r) => ({ ...r, loc: ctx.loc(r.location_id).name, order: tk.channels.indexOf(r.channel) }))
+        .map((r) => ({ ...r, loc: ctx.loc(r.location_id).name, order: tk.channels.indexOf(r.channel), period: periodText(r) }))
         .sort((a, b) => a.loc.localeCompare(b.loc) || a.order - b.order);
+      const anyPartial = rows.some((r) => r.partial);
       const table = dataTable({
         columns: [
           ...(tkLocs.length > 1 ? [{ key: 'loc', label: 'Location', text: true, render: (r) => locCell(ctx, r.location_id) }] : []),
+          ...(anyPartial ? [{ key: 'period', label: 'Period', text: true }] : []),
           { key: 'channel', label: 'Order type', text: true },
           { key: 'n', label: 'Tickets', fmt: fmt.int },
           { key: 'median', label: 'Median', render: (r) => h('b', {}, mins(r.median)), csv: (r) => r.median },
@@ -1387,7 +1393,9 @@ export async function kitchen(ctx) {
         rows,
         filename: 'kitchen-ticket-times',
       });
-      parts.push(card('Kitchen ticket time (estimated)', `Week of ${fmtDate(tk.week.start)} · time from first item fired to last item ready on the KDS`, csvButton(() => table),
+      const newKds = (tk.locations || []).filter((l) => ids.includes(l.location_id) && rows.some((r) => r.location_id === l.location_id && r.partial));
+      parts.push(card('Kitchen ticket time (estimated)', `${anyPartial ? 'Latest full week (or this week so far for kitchens new to the KDS)' : `Week of ${fmtDate(tk.week.start)}`} · time from first item fired to last item ready on the KDS`, csvButton(() => table),
+        newKds.length ? h('div', { class: 'notice' }, `New on the KDS: ${newKds.map((l) => `${ctx.loc(l.location_id).name} (since ${fmtDate(l.first_date)})`).join(', ')}. Their numbers cover the days so far; trends fill in week by week.`) : null,
         table.el,
         h('div', { class: 'muted small', style: { marginTop: '10px' } },
           'Estimated from item-level timestamps; only tickets the kitchen bumped to "ready" are included. Median: the typical ticket. Avg: pulled up by a few slow tickets. 90th pct: 9 of 10 tickets were ready within this time.')));
@@ -1399,13 +1407,17 @@ export async function kitchen(ctx) {
     const drawTrend = () => {
       window.echarts.getInstanceByDom(trendEl)?.dispose();
       const at = new Map(tk.trend.map((r) => [`${r.location_id}|${r.channel}|${r.week_start}`, r.median]));
+      // The week in progress (after the last full week) is added as "so far".
+      const tWeeks = [...weeks, ...[...new Set(tk.trend.map((r) => r.week_start))].filter((w) => w > (weeks.at(-1) || '')).sort()];
+      const tCats = tWeeks.map((w) => (weeks.includes(w) ? w.slice(5) : `${w.slice(5)}*`));
       const series = tkLocs.length === 1
-        ? tk.channels.filter((c) => tk.trend.some((r) => r.channel === c)).map((c, i) => ({ name: c, colorIndex: i, data: weeks.map((w) => at.get(`${tkLocs[0]}|${c}|${w}`) ?? null) }))
-        : tkLocs.map((id) => ({ name: ctx.loc(id).name, colorIndex: ctx.loc(id).colorIndex, data: weeks.map((w) => at.get(`${id}|${tState.channel}|${w}`) ?? null) }));
-      lineChart(trendEl, { categories: weekCats, series, format: mins, axisFormat: (v) => `${Math.round(v)}m` });
+        ? tk.channels.filter((c) => tk.trend.some((r) => r.channel === c)).map((c, i) => ({ name: c, colorIndex: i, data: tWeeks.map((w) => at.get(`${tkLocs[0]}|${c}|${w}`) ?? null) }))
+        : tkLocs.map((id) => ({ name: ctx.loc(id).name, colorIndex: ctx.loc(id).colorIndex, data: tWeeks.map((w) => at.get(`${id}|${tState.channel}|${w}`) ?? null) }));
+      lineChart(trendEl, { categories: tCats, series, format: mins, axisFormat: (v) => `${Math.round(v)}m` });
     };
     const tTools = tkLocs.length > 1 ? seg(tk.channels.map((c) => [c, c]), tState.channel, (v) => { tState.channel = v; drawTrend(); }) : null;
-    parts.push(card('Kitchen ticket time trend (estimated)', `Weekly median minutes from first item fired to last item ready${tkLocs.length > 1 ? '' : ', by order type'} · ${span}.`, tTools, trendEl));
+    const soFar = [...new Set(tk.trend.map((r) => r.week_start))].some((w) => w > (weeks.at(-1) || ''));
+    parts.push(card('Kitchen ticket time trend (estimated)', `Weekly median minutes from first item fired to last item ready${tkLocs.length > 1 ? '' : ', by order type'} · ${span}${soFar ? ' · * = this week so far' : ''}.`, tTools, trendEl));
     later(drawTrend);
 
     // Median minutes by weekday and hour.
@@ -1428,7 +1440,7 @@ export async function kitchen(ctx) {
                 return h('td', { class: `heat-cell ${band(c.median)}`, title: `${day} ${hourLabel(hr)} · median ${c.median}m · ${c.over}% over 20 min · ${c.n} tickets` }, String(Math.round(c.median)));
               })))))));
       });
-      parts.push(card('Ticket time by day & hour (estimated)', `Median minutes from first item fired to last item ready, by weekday and hour (${span}). Redder = slower; blank = too few tickets.`, null,
+      parts.push(card('Ticket time by day & hour (estimated)', `Median minutes from first item fired to last item ready, by weekday and hour (${fmtDate(start)} – ${fmtDate(tk.through || end)}). Redder = slower; blank = too few tickets (under 3).`, null,
         ...blocks,
         h('div', { class: 'heat-legend' }, ['≤10', '≤14', '≤18', '≤22', '22+'].map((l, i) => h('span', { class: 'heat-key' }, h('span', { class: `heat-swatch t${i}` }), l)))));
     }
