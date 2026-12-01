@@ -476,7 +476,11 @@ export async function kitchen(env, url, user) {
       roleWeek.end,
     ));
   }
-  stmts.push(stmt(`SELECT location_id, business_date, hour, channel, minutes FROM ticket_times WHERE ${RANGE}`));
+  // Ticket times may run past the weekly window (?tend=) so a kitchen that
+  // just started bumping on the KDS shows up before its first full week.
+  const tendParam = url.searchParams.get('tend');
+  const tend = tendParam && DATE_RE.test(tendParam) && tendParam > end && tendParam <= dayShift(end, 13) ? tendParam : end;
+  stmts.push(stmt(`SELECT location_id, business_date, hour, channel, minutes FROM ticket_times WHERE ${RANGE}`, start, tend));
   const res = (await env.DB.batch(stmts)).map((r) => r.results);
   const [labor, sales, hourly, openDays] = res;
   const roleRows = roleWeek ? res[4] : [];
@@ -505,7 +509,7 @@ export async function kitchen(env, url, user) {
   return {
     query: q,
     excludedJobs: KITCHEN_EXCLUDED_JOBS,
-    tickets: ticketBoards(ticketRows, roleWeek),
+    tickets: ticketBoards(ticketRows, roleWeek, tend),
     labor,
     sales: user.sections.sales ? sales : null,
     roleWeek,
@@ -531,8 +535,23 @@ const mondayOf = (date) => {
  * stats by order type, weekly medians by order type, and median minutes by
  * weekday and hour (cells with 3+ tickets). Null when no kitchen bumps on the KDS.
  */
-export function ticketBoards(rows, week) {
+export function ticketBoards(rows, week, through = week?.end) {
   if (!rows?.length) return null;
+  // Per location: when it started showing KDS times, and which period its
+  // summary covers: the latest full week, or for a kitchen with no ticket
+  // that week (new to the KDS), the days since the start of its latest week.
+  const firstDate = new Map();
+  const lastDate = new Map();
+  for (const r of rows) {
+    if (!firstDate.has(r.location_id) || r.business_date < firstDate.get(r.location_id)) firstDate.set(r.location_id, r.business_date);
+    if (!lastDate.has(r.location_id) || r.business_date > lastDate.get(r.location_id)) lastDate.set(r.location_id, r.business_date);
+  }
+  const periodOf = new Map();
+  for (const [loc, last] of lastDate) {
+    const inWeek = week && rows.some((r) => r.location_id === loc && r.business_date >= week.start && r.business_date <= week.end);
+    if (inWeek) periodOf.set(loc, { start: week.start, end: week.end, partial: false });
+    else if (week && last > week.end) periodOf.set(loc, { start: mondayOf(last), end: through, partial: true });
+  }
   const group = (keyOf) => {
     const m = new Map();
     for (const r of rows) {
@@ -545,10 +564,15 @@ export function ticketBoards(rows, week) {
     return m;
   };
   const summary = [];
-  if (week) {
-    for (const [k, v] of group((r) => (r.business_date >= week.start && r.business_date <= week.end ? `${r.location_id}|${r.channel}` : null))) {
+  {
+    const inPeriod = (r) => {
+      const p = periodOf.get(r.location_id);
+      return p && r.business_date >= p.start && r.business_date <= p.end;
+    };
+    for (const [k, v] of group((r) => (inPeriod(r) ? `${r.location_id}|${r.channel}` : null))) {
       const [location_id, channel] = k.split('|');
-      summary.push({ location_id, channel, n: v.length, median: r1(median(v)), mean: r1(v.reduce((a, b) => a + b, 0) / v.length), p90: r1(quantile(v, 0.9)) });
+      const p = periodOf.get(location_id);
+      summary.push({ location_id, channel, period_start: p.start, period_end: p.end, partial: p.partial, n: v.length, median: r1(median(v)), mean: r1(v.reduce((a, b) => a + b, 0) / v.length), p90: r1(quantile(v, 0.9)) });
     }
   }
   const trend = [];
@@ -562,5 +586,6 @@ export function ticketBoards(rows, week) {
     const [location_id, wd, hour] = k.split('|');
     heat.push({ location_id, weekday: Number(wd), hour: Number(hour), median: r1(median(v)), n: v.length, over: Math.round((100 * v.filter((x) => x > 20).length) / v.length) });
   }
-  return { channels: TICKET_CHANNELS, week, summary, trend, heat };
+  const locations = [...firstDate.keys()].map((id) => ({ location_id: id, first_date: firstDate.get(id), last_date: lastDate.get(id) }));
+  return { channels: TICKET_CHANNELS, week, through, locations, summary, trend, heat };
 }
