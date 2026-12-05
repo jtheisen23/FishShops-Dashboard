@@ -87,9 +87,11 @@ export function addYears(s, n) {
   return iso(d);
 }
 export const daysBetween = (a, b) => Math.round((toDate(b) - toDate(a)) / 86400000);
+// Every store is on Pacific time, so "today" (date presets, this week, booked
+// vs forecast days) is the Pacific date wherever the page is opened.
+const pacificDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' });
 export function localToday() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return pacificDate.format(new Date());
 }
 export function eachDate(start, end) {
   const out = [];

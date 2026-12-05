@@ -1483,7 +1483,7 @@ export async function kitchen(ctx) {
 // Monday–Sunday week by day and store, how this week and the fiscal year are
 // tracking, and how past forecasts compared with what Toast recorded. The
 // date-range filters don't apply here; the location chips do.
-const forecastState = { week: null };
+const forecastState = { week: null, driverGroup: 'All' };
 
 /** Fiscal calendar: Monday–Sunday weeks, the year starts on the Monday nearest Jan 1, 4-4-5 quarters. */
 export function fiscalStart(year) {
@@ -1599,10 +1599,14 @@ export async function forecast(ctx) {
   const comingChange = comingSame.length ? change(sum(comingSame.map((id) => forecastWeek(id, comingMon))), sum(comingSame.map((id) => comingLy[id]))) : null;
   const thisBooked = sum(ids.map((id) => sum(days7(thisMon).filter((d) => booked(id, d)).map((d) => act.get(key(id, d))))));
   const thisRest = sum(ids.map((id) => sum(days7(thisMon).filter((d) => !booked(id, d)).map((d) => fcDay(id, d)))));
+  const comingLyTotal = comingSame.length ? sum(comingSame.map((id) => comingLy[id])) : null;
   const tiles = [
-    comingTotal !== null && forecastKpi(`Coming week (from Mon ${fmtDate(comingMon)})`, comingTotal, comingChange, `vs same week last year${comingSame.length < ids.length ? ', same stores' : ''}`),
-    forecastKpi('This week (Mon–Sun)', (thisBooked ?? 0) + (thisRest ?? 0), null, null, `${fmt.money(thisBooked)} booked + ${fmt.money(thisRest)} forecast`),
+    forecastKpi('This week (Monday–Sunday)', (thisBooked ?? 0) + (thisRest ?? 0), null, null, `${fmt.money(thisBooked)} booked + ${fmt.money(thisRest)} forecast`),
+    comingTotal !== null && forecastKpi(`Coming week (from Mon ${fmtDate(comingMon)})`, comingTotal, comingChange,
+      `vs same week last year${comingSame.length < ids.length ? ', same stores' : ''}${comingLyTotal ? ` (${fmt.money(comingLyTotal)})` : ''}`),
   ];
+  let fyTotal = null;
+  let fyChange = null;
   const fy = fiscalOf(today);
   if (lastDate >= fy.end) {
     const fyDays = eachDate(fy.start, fy.end);
@@ -1615,23 +1619,36 @@ export async function forecast(ctx) {
     const cur52 = sum(fullYear.map((id) => sum(eachDate(fy.start, addDays(fy.start, 363)).map((d) => dayValue(id, d)))));
     const prev52 = sum(fullYear.map((id) => sum(prevDays.map((d) => act.get(key(id, d)) ?? null))));
     const weeksInYear = Math.round((daysBetween(fy.start, fy.end) + 1) / 7);
-    tiles.push(forecastKpi(`Fiscal ${fy.year} finish (${weeksInYear} weeks)`, (fyBooked ?? 0) + (fyRest ?? 0),
-      prev52 ? change(cur52, prev52) : null, `vs fiscal ${prev.year}, same stores, 52 weeks`, `${fmt.moneyShort(fyBooked)} booked + ${fmt.moneyShort(fyRest)} forecast`));
+    fyTotal = (fyBooked ?? 0) + (fyRest ?? 0);
+    fyChange = prev52 ? change(cur52, prev52) : null;
+    tiles.push(forecastKpi(`Fiscal ${fy.year} finish (${weeksInYear} weeks, to ${fmtDate(fy.end)})`, fyTotal,
+      fyChange, `vs fiscal ${prev.year}, same stores, 52 weeks`, `${fmt.moneyShort(fyBooked)} booked + ${fmt.moneyShort(fyRest)} forecast`));
   }
 
-  // ---- Weekly chart: last 52 weeks of actuals, the forecast, and the same week a year earlier
+  // ---- Weekly chart: actuals since the start of last fiscal year, the forecast
+  // to its end, and the forecast's 80% range (for one store, or for all stores
+  // when the combined range is available).
   const chartWeeks = [];
-  for (let m = addDays(thisMon, -7 * 52); m <= addDays(lastDate, -6); m = addDays(m, 7)) chartWeeks.push(m);
+  for (let m = fiscalOf(addDays(fiscalOf(today).start, -1)).start; m <= addDays(lastDate, -6); m = addDays(m, 7)) chartWeeks.push(m);
+  const rangeRow = (m) => (ids.length === 1 ? wk.get(key(ids[0], m)) : data.combinedRange ? wk.get(key('ALL', m)) : null);
+  const showBand = chartWeeks.some((m) => m >= thisMon && rangeRow(m));
   const chartEl = chartBox(true);
   const drawChart = () => {
     window.echarts.getInstanceByDom(chartEl)?.dispose();
+    const todayIdx = chartWeeks.indexOf(thisMon);
     lineChart(chartEl, {
       categories: chartWeeks.map((m) => `Wk of ${fmtDate(m)}`),
       series: [
         { name: 'Actual', colorIndex: 0, data: chartWeeks.map((m) => (m < thisMon ? sum(ids.map((id) => actualWeek(id, m))) : null)) },
-        { name: 'Forecast', colorIndex: 0, dashed: true, data: chartWeeks.map((m) => (m >= thisMon ? sum(ids.map((id) => forecastWeek(id, m))) : null)) },
-        { name: 'Same week last year', color: 'compare', data: chartWeeks.map((m) => sum(ids.map((id) => actualWeek(id, addDays(m, -364))))) },
+        { name: 'Forecast', colorIndex: 1, dashed: true, data: chartWeeks.map((m) => (m >= thisMon ? sum(ids.map((id) => forecastWeek(id, m))) : null)) },
       ],
+      band: showBand ? {
+        name: '80% range',
+        colorIndex: 1,
+        lo: chartWeeks.map((m) => (m >= thisMon ? rangeRow(m)?.lo80 ?? null : null)),
+        hi: chartWeeks.map((m) => (m >= thisMon ? rangeRow(m)?.hi80 ?? null : null)),
+      } : null,
+      mark: todayIdx >= 0 ? { index: todayIdx, label: 'Today' } : null,
       format: fmt.money,
       axisFormat: fmt.moneyShort,
     });
@@ -1668,28 +1685,55 @@ export async function forecast(ctx) {
       { key: 'summer_weekday_lift', label: 'Extra on summer weekdays', fmt: pct },
       { key: 'summer_weekend_lift', label: 'Extra on summer weekends', fmt: pct },
       { key: 'spring_break_lift', label: 'Spring break weeks', fmt: (v) => (v === null || v === undefined ? 'Not enough history' : pct(v)) },
+      { key: 'weekday_ratio_offseason', label: 'Mon–Thu vs Fri–Sun, off-season', fmt: (v) => (v === null || v === undefined ? '—' : `${Math.round(v * 100)}%`) },
+      { key: 'weekday_ratio_summer', label: 'Mon–Thu vs Fri–Sun, summer', fmt: (v) => (v === null || v === undefined ? '—' : `${Math.round(v * 100)}%`) },
     ],
     rows: data.meta.tourism || [],
     sortKey: 'summer_weekday_lift',
     filename: 'tourism-by-store',
   });
-  const drivers = dataTable({
+  const windows = dataTable({
     columns: [
-      { key: 'driver', label: 'Holiday, event or weather', text: true },
-      { key: 'group', label: 'Type', text: true },
-      { key: 'applies_to', label: 'Stores', text: true },
-      { key: 'effect', label: 'Effect on the day', render: (r) => deltaNode(r.effect) },
+      { key: 'market', label: 'Market', text: true },
+      { key: 'kind', label: 'Break', text: true },
+      { key: 'start', label: 'From', text: true, fmt: (v) => `${fmtWeekday(v)} ${fmtDateLong(v)}` },
+      { key: 'end', label: 'To', text: true, fmt: (v) => `${fmtWeekday(v)} ${fmtDateLong(v)}` },
     ],
-    rows: data.meta.drivers || [],
-    sortKey: 'effect',
-    filename: 'forecast-drivers',
+    rows: data.meta.windows || [],
+    sortKey: 'start',
+    sortDir: 'asc',
+    filename: 'school-breaks',
   });
+  const driverGroups = ['All', ...['Holiday', 'Lent', 'Weather', 'Local event'].filter((g) => (data.meta.drivers || []).some((r) => r.group === g))];
+  if (!driverGroups.includes(forecastState.driverGroup)) forecastState.driverGroup = 'All';
+  const driverHolder = h('div');
+  const drawDrivers = () => {
+    const rows = (data.meta.drivers || []).filter((r) => forecastState.driverGroup === 'All' || r.group === forecastState.driverGroup);
+    const table = dataTable({
+      columns: [
+        { key: 'driver', label: 'Holiday, event or weather', text: true },
+        { key: 'group', label: 'Type', text: true },
+        { key: 'applies_to', label: 'Stores', text: true },
+        { key: 'effect', label: 'Effect on the day', render: (r) => deltaNode(r.effect) },
+      ],
+      rows,
+      sortKey: 'effect',
+      filename: 'forecast-drivers',
+    });
+    driverHolder.replaceChildren(table.el);
+    driversRef.table = table;
+  };
+  const driversRef = { table: null };
+  const driverSeg = seg(driverGroups.map((g) => [g, g === 'All' ? 'Everything' : g === 'Local event' ? 'Local events' : g === 'Holiday' ? 'Holidays' : g]), forecastState.driverGroup,
+    (v) => { forecastState.driverGroup = v; drawDrivers(); });
+  drawDrivers();
   const accuracy = dataTable({
     columns: [
       { key: 'locationId', label: 'Store', text: true, value: (r) => ctx.loc(r.locationId).name, render: (r) => locCell(ctx, r.locationId) },
       { key: 'weekly_error', label: 'Typical weekly miss', fmt: fmt.pct },
       { key: 'naive_weekly_error', label: 'Last-year benchmark, weekly miss', fmt: fmt.pct },
       { key: 'daily_error', label: 'Typical daily miss', fmt: fmt.pct },
+      { key: 'year_ahead_monthly_error', label: 'Monthly miss, 12 months ahead', fmt: (v) => (v === null || v === undefined ? 'Not enough history' : fmt.pct(v)) },
     ],
     rows: data.meta.accuracy || [],
     sortKey: 'weekly_error',
@@ -1697,16 +1741,26 @@ export async function forecast(ctx) {
     filename: 'forecast-accuracy',
   });
 
+  const allStores = !!data.combinedRange;
+  const takeaway = h('p', { class: 'forecast-take' },
+    `The coming Monday–Sunday week is forecast at `, h('b', {}, fmt.money(comingTotal)),
+    ` ${ids.length === 1 ? `at ${ctx.loc(ids[0]).name}` : allStores ? `across all ${ids.length} locations` : `across the ${ids.length} selected locations`}`,
+    comingChange !== null ? [', ', h('b', {}, fmt.signedPct(comingChange)), ` vs the same week last year${comingSame.length < ids.length ? ' for the stores open then' : ''}`] : null,
+    '.',
+    fyTotal !== null ? [` Fiscal ${fy.year} is on track to finish at `, h('b', {}, fmt.money(fyTotal)), ` over ${Math.round((daysBetween(fy.start, fy.end) + 1) / 7)} weeks`,
+      fyChange !== null ? [', ', h('b', {}, fmt.signedPct(fyChange)), ` vs fiscal ${fy.year - 1} for the same stores over 52 weeks`] : null, '.'] : null);
   const node = h('div', {},
+    comingTotal !== null ? takeaway : null,
     h('div', { class: 'grid kpis' }, tiles.filter(Boolean)),
     card('Week by day and store', weekSub, weekSelect, weekTable),
-    card('Weekly net sales', `Actual and forecast, Monday–Sunday weeks · forecast through ${fmtDateLong(lastDate)}`, null, chartEl),
+    card('Weekly net sales', `Actual and forecast, Monday–Sunday weeks, to ${fmtDateLong(lastDate)}${showBand ? ' · the shaded band is the range sales should land in 8 weeks out of 10' : ''}`, null, chartEl),
     card('Forecast vs actual', 'Closed weeks since the forecast was made', trackRows.length ? csvButton(() => trackTable) : null,
       trackRows.length ? trackTable.el : h('div', { class: 'muted small' }, `The first week to compare closes Sunday, ${fmtDateLong(addDays(trackFrom, 6))}.`)),
     h('div', { class: 'grid two' },
-      card('Tourism by store', 'Extra sales when Los Angeles, Phoenix and San Diego schools are on break, beyond the normal seasonal curve', csvButton(() => tourism), tourism.el),
-      card('How accurate it is', 'Average miss when recent months were held back and forecast', null, accuracy.el)),
-    card('What moves daily sales', 'Effect on a day vs a normal day of the same weekday and season, learned from 2025–2026 Toast sales', csvButton(() => drivers), drivers.el),
+      card('Tourism by store', 'Extra sales when Los Angeles, Phoenix and San Diego schools are on break, beyond the normal seasonal curve. "Summer vs off-season" compares an average day from June 15 to August 15 with an average day in January, February, October and November; the weekday columns compare an average Monday–Thursday day with an average Friday–Sunday day.', csvButton(() => tourism), tourism.el),
+      card('How accurate it is', 'Recent months held back and forecast, then compared with Toast. The benchmark is last year\u2019s same weekday scaled by recent growth.', null, accuracy.el)),
+    (data.meta.windows || []).length ? card('Feeder-market school breaks in the forecast', 'Spring breaks and summer vacations in the visitor markets the model tracks', csvButton(() => windows), windows.el) : null,
+    card('What moves daily sales', 'Effect on a day vs a normal day of the same weekday and season, learned from 2025–2026 Toast sales', [driverSeg, csvButton(() => driversRef.table)], driverHolder),
     h('div', { class: 'notice' },
       h('b', {}, 'How the forecast works. '),
       'One model across the stores learns each store’s weekday pattern and the seasonal curve from Toast daily net sales, then adds holidays, Lent (especially Fridays), rain and heat (NOAA, San Diego airport), local events and school breaks in the main visitor markets. Days after the next week use normal weather for the month. Menu price changes and new programs aren’t included. ',

@@ -251,3 +251,6 @@ table.heat td.text { text-align: left; color: var(--text-2); font-weight: 600; }
 .t3 { background: #f2b48a; color: #111; }
 .t4 { background: #eb9c9c; color: #111; }
 .heat-key { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); margin-right: 8px; }
+
+/* Forecasting */
+.forecast-take { font-size: 15px; line-height: 1.55; margin: 0 0 16px; max-width: 70em; }

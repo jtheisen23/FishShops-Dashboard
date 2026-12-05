@@ -94,9 +94,15 @@ function legendTop(el, series) {
   return 14 + lines * 20;
 }
 
-export function lineChart(el, { categories, series, format = (v) => v, axisFormat, area = false, zeroBased = true }) {
+/**
+ * `band` ({ name, lo, hi, colorIndex }) shades a range behind the lines, such as
+ * a forecast's 80% range; `mark` ({ index, label }) draws a dashed line at one
+ * category, such as today's week.
+ */
+export function lineChart(el, { categories, series, format = (v) => v, axisFormat, area = false, zeroBased = true, band = null, mark = null }) {
   return mount(el, (t) => {
     const colorOf = (s) => (s.color === 'compare' ? t.compare : t.series[(s.colorIndex ?? 0) % 8]);
+    const bandColor = band ? t.series[(band.colorIndex ?? 0) % 8] : null;
     return {
       animationDuration: 300,
       grid: { left: 8, right: 16, top: legendTop(el, series), bottom: 8, containLabel: true },
@@ -108,19 +114,23 @@ export function lineChart(el, { categories, series, format = (v) => v, axisForma
         formatter: (params) => {
           const idx = params[0]?.dataIndex ?? 0;
           const rows = params
+            .filter((p) => p.seriesIndex < series.length)
             .map((p) => {
               const s = series[p.seriesIndex];
               const lbl = s.labels?.[idx] ? ` · ${s.labels[idx]}` : '';
               return `<div class="row"><span><span class="key" style="background:${colorOf(s)}"></span>${escapeHtml(s.name)}<span style="color:${t.muted}">${escapeHtml(lbl)}</span></span><b>${escapeHtml(format(p.value))}</b></div>`;
             })
             .join('');
-          return `<div style="color:${t.text2};margin-bottom:4px">${escapeHtml(categories[idx])}</div>${rows}`;
+          const range = band && band.lo[idx] !== null && band.lo[idx] !== undefined
+            ? `<div class="row"><span><span class="key" style="background:${bandColor};opacity:.4"></span>${escapeHtml(band.name)}</span><b>${escapeHtml(format(band.lo[idx]))} – ${escapeHtml(format(band.hi[idx]))}</b></div>`
+            : '';
+          return `<div style="color:${t.text2};margin-bottom:4px">${escapeHtml(categories[idx])}</div>${rows}${range}`;
         },
       },
       xAxis: { type: 'category', data: categories, boundaryGap: false, ...baseAxis(t) },
       // Rates (labor %, avg check...) read better zoomed to their range.
       yAxis: { ...valueAxis(t, axisFormat || format), scale: !zeroBased },
-      series: series.map((s) => ({
+      series: [...series.map((s, i) => ({
         name: s.name,
         type: 'line',
         data: s.data,
@@ -139,7 +149,13 @@ export function lineChart(el, { categories, series, format = (v) => v, axisForma
         emphasis: { focus: 'none', scale: true },
         z: s.dashed ? 1 : 2,
         connectNulls: false,
+        ...(mark && i === 0 ? { markLine: { silent: true, symbol: 'none', label: { formatter: mark.label, color: t.muted, fontSize: 11 }, lineStyle: { color: t.axis, type: [2, 3] }, data: [{ xAxis: mark.index }] } } : {}),
       })),
+      // The band: an invisible lower edge, then the range stacked on it.
+      ...(band ? [
+        { type: 'line', data: band.lo, stack: 'band', symbol: 'none', lineStyle: { opacity: 0 }, silent: true, z: 0, tooltip: { show: false } },
+        { type: 'line', data: band.hi.map((v, j) => (v === null || band.lo[j] === null ? null : v - band.lo[j])), stack: 'band', symbol: 'none', lineStyle: { opacity: 0 }, areaStyle: { color: bandColor, opacity: 0.16 }, silent: true, z: 0, tooltip: { show: false } },
+      ] : [])],
     };
   });
 }
