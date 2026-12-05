@@ -7,6 +7,7 @@ lets you compare locations and time periods, and controls who can see what. Data
 | Tab | What you get |
 |---|---|
 | **Overview** | KPIs (net sales, orders, avg check, guests, discounts, labor $, labor %, sales per labor hour), each with change vs. the comparison period. Trend chart by day/week/month (total vs. comparison, or one line per location), plus a location summary table |
+| **Forecasting** | The coming Monday–Sunday week by day and store (with an 80% range, last year's same week and what's driving each day), this week and the fiscal year booked plus forecast, weekly actual vs forecast, and how past forecasts did. See [`forecast/`](forecast/README.md) |
 | **Compare locations** | Full scorecard (net/day, avg check, per guest, discount %, voids, labor %, SPLH, OT), location-vs-location bars for any metric, average day by weekday, and average sales by hour |
 | **Sales mix** | Sales category, dining option (dine in / take out / online / 3rd party) and revenue center, with share of sales by location and change vs. the comparison period |
 | **Discounts & comps** | Totals, % of gross, top discounts vs. comparison, discount % by location and over time, a discount × location table, and **comps by approving manager** |

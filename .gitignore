@@ -5,3 +5,9 @@ node_modules/
 config/locations.json
 .env
 *.log
+
+# Forecast runs hold sales figures: keep them out of this public repository.
+forecast/assets/
+forecast/out/
+forecast/*.csv
+forecast/__pycache__/

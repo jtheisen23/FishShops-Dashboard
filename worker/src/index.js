@@ -4,6 +4,7 @@
 import { authenticate, HttpError } from './auth.js';
 import * as api from './api.js';
 import * as admin from './admin.js';
+import { forecast } from './forecast.js';
 import { dispatchSync } from './scheduler.js';
 
 const JSON_HEADERS = {
@@ -41,6 +42,8 @@ async function route(request, env) {
         return json(await api.labor(env, url, user));
       case '/api/items':
         return json(await api.items(env, url, user));
+      case '/api/forecast':
+        return json(await forecast(env, url, user));
       case '/api/sevenshifts':
         return json(await api.sevenShifts(env, url, user));
       case '/api/logbook':

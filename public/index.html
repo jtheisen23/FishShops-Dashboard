@@ -36,7 +36,7 @@
   <nav class="tabs" id="tabs" role="tablist"></nav>
 
   <section class="filters" aria-label="Filters">
-    <label class="field">
+    <label class="field period-field">
       <span>Date range</span>
       <select id="f-preset"></select>
     </label>
@@ -44,7 +44,7 @@
       <label class="field"><span>From</span><input type="date" id="f-start"></label>
       <label class="field"><span>To</span><input type="date" id="f-end"></label>
     </span>
-    <label class="field">
+    <label class="field period-field">
       <span>Compare to</span>
       <select id="f-compare"></select>
     </label>
@@ -52,7 +52,7 @@
       <label class="field"><span>From</span><input type="date" id="f-cstart"></label>
       <label class="field"><span>To</span><input type="date" id="f-cend"></label>
     </span>
-    <label class="field">
+    <label class="field period-field">
       <span>Group by</span>
       <select id="f-grain">
         <option value="day">Day</option>
@@ -64,7 +64,7 @@
       <span>Locations</span>
       <div id="f-locations" class="chips" role="group" aria-label="Locations"></div>
     </div>
-    <div id="period-label" class="period-label muted small"></div>
+    <div id="period-label" class="period-label period-field muted small"></div>
   </section>
 
   <main id="view" class="view" aria-live="polite"></main>
