@@ -8,6 +8,8 @@ import { compareRange, COMPARES, daysBetween, fmtDateLong, fmtRange, h, localTod
 
 const TABS = [
   { id: 'overview', label: 'Overview', section: 'sales', render: views.overview },
+  // Uses its own weeks: the date filters are hidden there, the location chips still apply.
+  { id: 'forecast', label: 'Forecasting', section: 'sales', render: views.forecast, ownDates: true },
   { id: 'locations', label: 'Compare locations', section: 'sales', render: views.locations },
   { id: 'mix', label: 'Sales mix', section: 'sales', render: views.mix },
   { id: 'discounts', label: 'Discounts & comps', section: 'discounts', render: views.discounts },
@@ -162,8 +164,10 @@ function syncFilters() {
   $('f-preset').value = state.preset;
   $('f-compare').value = state.cmp;
   $('f-grain').value = state.grain;
-  $('f-custom').hidden = state.preset !== 'custom';
-  $('f-ccustom').hidden = state.cmp !== 'custom';
+  const ownDates = !!TABS.find((t) => t.id === state.tab)?.ownDates;
+  for (const el of document.querySelectorAll('.period-field')) el.hidden = ownDates;
+  $('f-custom').hidden = ownDates || state.preset !== 'custom';
+  $('f-ccustom').hidden = ownDates || state.cmp !== 'custom';
   $('f-start').value = state.start;
   $('f-end').value = state.end;
   $('f-cstart').value = state.cstart;
@@ -249,7 +253,7 @@ async function render() {
     const node = await tab.render(ctx);
     if (seq !== renderSeq) return; // a newer render started
     disposeCharts();
-    const warning = tab.id === 'admin' ? null : historyWarning(periods);
+    const warning = tab.id === 'admin' || tab.ownDates ? null : historyWarning(periods);
     view.replaceChildren(...(warning ? [warning] : []), node);
   } catch (err) {
     if (seq !== renderSeq) return;

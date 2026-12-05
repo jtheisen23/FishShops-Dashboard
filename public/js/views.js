@@ -5,8 +5,8 @@
 import { barChart, lineChart } from './charts.js';
 import { logFileHref, shareMenu } from './logshare.js';
 import {
-  bucketLabel, bucketize, bucketsFor, change, dataTable, deltaNode, div, eachDate, fmt, fmtDate, fmtRange, fmtStamp, fmtWeekday, h,
-  ICON_DOWN, ICON_UP, parseStamp, sumBy, svgIcon, toDate, totals, WEEKDAYS,
+  addDays, bucketLabel, bucketize, bucketsFor, change, dataTable, daysBetween, deltaNode, div, eachDate, fmt, fmtDate, fmtDateLong, fmtRange,
+  fmtStamp, fmtWeekday, h, ICON_DOWN, ICON_UP, localToday, parseStamp, sumBy, svgIcon, toDate, totals, WEEKDAYS,
 } from './util.js';
 
 // ---------------------------------------------------------------------------
@@ -1474,4 +1474,246 @@ export async function kitchen(ctx) {
 
   if (!hasSales) parts.unshift(h('div', { class: 'notice' }, 'Sales, labor %, SPLH and the orders heatmap are hidden because your account does not include sales access.'));
   return h('div', { class: 'stack' }, ...parts);
+}
+
+// ---------------------------------------------------------------------------
+// Forecasting
+// ---------------------------------------------------------------------------
+// The stored forecast (loaded by forecast/export_sql.py) for the coming
+// Monday–Sunday week by day and store, how this week and the fiscal year are
+// tracking, and how past forecasts compared with what Toast recorded. The
+// date-range filters don't apply here; the location chips do.
+const forecastState = { week: null };
+
+/** Fiscal calendar: Monday–Sunday weeks, the year starts on the Monday nearest Jan 1, 4-4-5 quarters. */
+export function fiscalStart(year) {
+  const jan1 = `${year}-01-01`;
+  const dow = (toDate(jan1).getUTCDay() + 6) % 7; // Monday = 0
+  const monday = addDays(jan1, -dow);
+  return dow <= 3 ? monday : addDays(monday, 7);
+}
+const PERIOD_ENDS = [4, 8, 13, 17, 21, 26, 30, 34, 39, 43, 47, 52];
+export function fiscalOf(date) {
+  let year = Number(date.slice(0, 4)) + 1;
+  while (fiscalStart(year) > date) year -= 1;
+  const start = fiscalStart(year);
+  const week = Math.floor(daysBetween(start, date) / 7) + 1;
+  const period = PERIOD_ENDS.findIndex((e) => Math.min(week, 52) <= e) + 1;
+  return { year, week, period, start, end: addDays(fiscalStart(year + 1), -1) };
+}
+const mondayOf = (d) => addDays(d, -((toDate(d).getUTCDay() + 6) % 7));
+
+function forecastKpi(label, value, deltaValue, deltaText, sub) {
+  let delta = null;
+  if (deltaValue !== null && deltaValue !== undefined && Number.isFinite(deltaValue)) {
+    const flat = Math.abs(deltaValue) < 0.0005;
+    delta = h('div', { class: 'delta' },
+      h('span', { class: `chg ${flat ? 'flat' : deltaValue > 0 ? 'good' : 'bad'}` }, flat ? null : svgIcon(deltaValue > 0 ? ICON_UP : ICON_DOWN), fmt.signedPct(deltaValue)),
+      h('span', {}, deltaText));
+  }
+  return h('div', { class: 'card kpi' }, h('div', { class: 'label' }, label), h('div', { class: 'value' }, fmt.money(value)), delta,
+    sub ? h('div', { class: 'delta' }, h('span', {}, sub)) : null);
+}
+
+export async function forecast(ctx) {
+  const data = await ctx.api('/api/forecast');
+  if (!data.daily.length) {
+    return h('div', { class: 'notice' }, 'No forecast has been loaded yet.');
+  }
+  const ids = data.locations;
+  const today = localToday();
+  const thisMon = mondayOf(today);
+  const comingMon = toDate(today).getUTCDay() === 1 ? today : addDays(thisMon, 7);
+  const lastDate = data.daily[data.daily.length - 1].business_date;
+  const run = data.meta.run || {};
+
+  const key = (id, d) => `${id}|${d}`;
+  const fc = new Map(data.daily.map((r) => [key(r.location_id, r.business_date), r]));
+  const act = new Map(data.actual.filter((r) => r.net_sales > 0).map((r) => [key(r.location_id, r.business_date), r.net_sales]));
+  const wk = new Map(data.weekly.map((r) => [key(r.location_id, r.week_of), r]));
+  const days7 = (m) => eachDate(m, addDays(m, 6));
+  const fcDay = (id, d) => fc.get(key(id, d))?.forecast ?? null;
+  // A day counts as booked once it has passed and Toast has sales for it; otherwise the forecast.
+  const dayValue = (id, d) => (d < today && act.has(key(id, d)) ? act.get(key(id, d)) : fcDay(id, d));
+  const sum = (vals) => (vals.some((v) => v !== null) ? vals.reduce((s, v) => s + (v ?? 0), 0) : null);
+  const actualWeek = (id, m) => sum(days7(m).map((d) => act.get(key(id, d)) ?? null));
+  const forecastWeek = (id, m) => sum(days7(m).map((d) => fcDay(id, d)));
+
+  // ---- Week picker: this week and every later week the forecast fully covers
+  const weeks = [];
+  for (let m = thisMon; addDays(m, 6) <= lastDate; m = addDays(m, 7)) weeks.push(m);
+  if (!weeks.length) {
+    return h('div', { class: 'notice' }, `The loaded forecast ends ${fmtDateLong(lastDate)}. A new forecast is needed for the weeks ahead.`);
+  }
+  if (!weeks.includes(forecastState.week)) forecastState.week = weeks.includes(comingMon) ? comingMon : weeks[0];
+  const weekLabel = (m) => {
+    const f = fiscalOf(m);
+    const tag = m === thisMon ? 'This week: ' : m === comingMon ? 'Coming week: ' : '';
+    return `${tag}${fmtDate(m)} – ${fmtDate(addDays(m, 6))} (P${f.period} wk ${f.week})`;
+  };
+  const weekSelect = h('select', { 'aria-label': 'Week', onchange: (e) => { forecastState.week = e.target.value; ctx.rerender(); } },
+    weeks.map((m) => h('option', { value: m, selected: m === forecastState.week }, weekLabel(m))));
+
+  // ---- Selected week by day and store
+  const W = forecastState.week;
+  const comp = addDays(W, -364);
+  const storeTotals = Object.fromEntries(ids.map((id) => [id, sum(days7(W).map((d) => dayValue(id, d)))]));
+  const lyTotals = Object.fromEntries(ids.map((id) => [id, actualWeek(id, comp)]));
+  const weekTotal = sum(ids.map((id) => storeTotals[id]));
+  const sameStores = ids.filter((id) => lyTotals[id]);
+  const lyTotal = sum(sameStores.map((id) => lyTotals[id]));
+  const sameStoreChange = lyTotal ? change(sum(sameStores.map((id) => storeTotals[id])), lyTotal) : null;
+  const allRange = data.combinedRange ? wk.get(key('ALL', W)) : null;
+  const booked = (id, d) => d < today && act.has(key(id, d));
+
+  const headRow = h('tr', {}, h('th', { class: 'text' }, 'Day'), ids.map((id) => h('th', {}, ctx.loc(id).name)), h('th', {}, 'Total'), h('th', { class: 'text' }, "What's moving it"));
+  const dayRows = days7(W).map((d) => {
+    const vals = ids.map((id) => dayValue(id, d));
+    const tags = new Set();
+    for (const id of ids) String(fc.get(key(id, d))?.drivers || '').split('; ').filter(Boolean).forEach((t) => tags.add(t));
+    const closed = tags.has('Closed');
+    return h('tr', {},
+      h('td', { class: 'text' }, `${fmtWeekday(d)} ${fmtDate(d)}`),
+      ids.map((id, i) => h('td', { title: booked(id, d) ? 'Booked (Toast)' : 'Forecast' }, closed ? 'Closed' : booked(id, d) ? h('b', {}, fmt.money(vals[i])) : fmt.money(vals[i]))),
+      h('td', {}, closed ? '—' : fmt.money(sum(vals))),
+      h('td', { class: 'text muted', style: { whiteSpace: 'normal', minWidth: '14em' } }, [...tags].filter((t) => t !== 'Closed').join('; ')));
+  });
+  const rangeCell = (r, f) => h('td', {}, r ? fmt.money(r[f]) : '—');
+  const footRows = [
+    h('tr', { class: 'total' }, h('td', { class: 'text' }, 'Week total'), ids.map((id) => h('td', {}, fmt.money(storeTotals[id]))), h('td', {}, fmt.money(weekTotal)), h('td', {})),
+    h('tr', { class: 'child-row' }, h('td', { class: 'text' }, 'Low (80%)'), ids.map((id) => rangeCell(wk.get(key(id, W)), 'lo80')), rangeCell(allRange, 'lo80'), h('td', {})),
+    h('tr', { class: 'child-row' }, h('td', { class: 'text' }, 'High (80%)'), ids.map((id) => rangeCell(wk.get(key(id, W)), 'hi80')), rangeCell(allRange, 'hi80'), h('td', {})),
+    h('tr', { class: 'child-row' }, h('td', { class: 'text' }, sameStores.length < ids.length ? 'Same week last year (stores open then)' : 'Same week last year'),
+      ids.map((id) => h('td', {}, fmt.money(lyTotals[id]))), h('td', {}, fmt.money(lyTotal)), h('td', {})),
+    h('tr', { class: 'child-row' }, h('td', { class: 'text' }, 'Change vs last year'),
+      ids.map((id) => h('td', {}, deltaNode(change(storeTotals[id], lyTotals[id])))), h('td', {}, deltaNode(sameStoreChange)), h('td', {})),
+  ];
+  const weekTable = h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, headRow), h('tbody', {}, dayRows), h('tfoot', {}, footRows)));
+  const fw = fiscalOf(W);
+  const weekSub = `${fmtDateLong(W)} – ${fmtDateLong(addDays(W, 6))} · fiscal ${fw.year}, period ${fw.period}, week ${fw.week}${W === thisMon ? ' · bold = booked in Toast' : ''}`;
+
+  // ---- KPI tiles
+  const comingTotal = weeks.includes(comingMon) ? sum(ids.map((id) => forecastWeek(id, comingMon))) : null;
+  const comingLy = Object.fromEntries(ids.map((id) => [id, actualWeek(id, addDays(comingMon, -364))]));
+  const comingSame = ids.filter((id) => comingLy[id]);
+  const comingChange = comingSame.length ? change(sum(comingSame.map((id) => forecastWeek(id, comingMon))), sum(comingSame.map((id) => comingLy[id]))) : null;
+  const thisBooked = sum(ids.map((id) => sum(days7(thisMon).filter((d) => booked(id, d)).map((d) => act.get(key(id, d))))));
+  const thisRest = sum(ids.map((id) => sum(days7(thisMon).filter((d) => !booked(id, d)).map((d) => fcDay(id, d)))));
+  const tiles = [
+    comingTotal !== null && forecastKpi(`Coming week (from Mon ${fmtDate(comingMon)})`, comingTotal, comingChange, `vs same week last year${comingSame.length < ids.length ? ', same stores' : ''}`),
+    forecastKpi('This week (Mon–Sun)', (thisBooked ?? 0) + (thisRest ?? 0), null, null, `${fmt.money(thisBooked)} booked + ${fmt.money(thisRest)} forecast`),
+  ];
+  const fy = fiscalOf(today);
+  if (lastDate >= fy.end) {
+    const fyDays = eachDate(fy.start, fy.end);
+    const fyBooked = sum(ids.map((id) => sum(fyDays.filter((d) => booked(id, d)).map((d) => act.get(key(id, d))))));
+    const fyRest = sum(ids.map((id) => sum(fyDays.filter((d) => !booked(id, d)).map((d) => fcDay(id, d)))));
+    // Year over year on 52 weeks for the stores open all of last fiscal year.
+    const prev = fiscalOf(addDays(fy.start, -1));
+    const prevDays = eachDate(prev.start, addDays(prev.start, 363));
+    const fullYear = ids.filter((id) => act.has(key(id, prev.start)) || act.has(key(id, addDays(prev.start, 1))));
+    const cur52 = sum(fullYear.map((id) => sum(eachDate(fy.start, addDays(fy.start, 363)).map((d) => dayValue(id, d)))));
+    const prev52 = sum(fullYear.map((id) => sum(prevDays.map((d) => act.get(key(id, d)) ?? null))));
+    const weeksInYear = Math.round((daysBetween(fy.start, fy.end) + 1) / 7);
+    tiles.push(forecastKpi(`Fiscal ${fy.year} finish (${weeksInYear} weeks)`, (fyBooked ?? 0) + (fyRest ?? 0),
+      prev52 ? change(cur52, prev52) : null, `vs fiscal ${prev.year}, same stores, 52 weeks`, `${fmt.moneyShort(fyBooked)} booked + ${fmt.moneyShort(fyRest)} forecast`));
+  }
+
+  // ---- Weekly chart: last 52 weeks of actuals, the forecast, and the same week a year earlier
+  const chartWeeks = [];
+  for (let m = addDays(thisMon, -7 * 52); m <= addDays(lastDate, -6); m = addDays(m, 7)) chartWeeks.push(m);
+  const chartEl = chartBox(true);
+  const drawChart = () => {
+    window.echarts.getInstanceByDom(chartEl)?.dispose();
+    lineChart(chartEl, {
+      categories: chartWeeks.map((m) => `Wk of ${fmtDate(m)}`),
+      series: [
+        { name: 'Actual', colorIndex: 0, data: chartWeeks.map((m) => (m < thisMon ? sum(ids.map((id) => actualWeek(id, m))) : null)) },
+        { name: 'Forecast', colorIndex: 0, dashed: true, data: chartWeeks.map((m) => (m >= thisMon ? sum(ids.map((id) => forecastWeek(id, m))) : null)) },
+        { name: 'Same week last year', color: 'compare', data: chartWeeks.map((m) => sum(ids.map((id) => actualWeek(id, addDays(m, -364))))) },
+      ],
+      format: fmt.money,
+      axisFormat: fmt.moneyShort,
+    });
+  };
+
+  // ---- Forecast vs actual for weeks that have closed since the forecast was made
+  const made = run.made || data.daily[0].business_date;
+  const trackFrom = toDate(made).getUTCDay() === 1 ? made : addDays(mondayOf(made), 7);
+  const trackRows = [];
+  for (let m = trackFrom; m < thisMon && addDays(m, 6) <= lastDate; m = addDays(m, 7)) {
+    const f = sum(ids.map((id) => forecastWeek(id, m)));
+    const a = sum(ids.map((id) => actualWeek(id, m)));
+    if (a === null) continue;
+    trackRows.push({ week: m, forecast: f, actual: a, diff: change(a, f) });
+  }
+  const trackTable = dataTable({
+    columns: [
+      { key: 'week', label: 'Week of', text: true, fmt: (v) => fmtDateLong(v) },
+      { key: 'forecast', label: 'Forecast', fmt: fmt.money },
+      { key: 'actual', label: 'Actual', fmt: fmt.money },
+      { key: 'diff', label: 'Actual vs forecast', render: (r) => deltaNode(r.diff) },
+    ],
+    rows: trackRows,
+    sortKey: 'week',
+    filename: 'forecast-vs-actual',
+  });
+
+  // ---- What drives the model
+  const pct = (v) => (v === null || v === undefined ? '—' : fmt.signedPct(v));
+  const tourism = dataTable({
+    columns: [
+      { key: 'locationId', label: 'Store', text: true, value: (r) => ctx.loc(r.locationId).name, render: (r) => locCell(ctx, r.locationId) },
+      { key: 'summer_vs_offseason', label: 'Summer vs off-season', fmt: pct },
+      { key: 'summer_weekday_lift', label: 'Extra on summer weekdays', fmt: pct },
+      { key: 'summer_weekend_lift', label: 'Extra on summer weekends', fmt: pct },
+      { key: 'spring_break_lift', label: 'Spring break weeks', fmt: (v) => (v === null || v === undefined ? 'Not enough history' : pct(v)) },
+    ],
+    rows: data.meta.tourism || [],
+    sortKey: 'summer_weekday_lift',
+    filename: 'tourism-by-store',
+  });
+  const drivers = dataTable({
+    columns: [
+      { key: 'driver', label: 'Holiday, event or weather', text: true },
+      { key: 'group', label: 'Type', text: true },
+      { key: 'applies_to', label: 'Stores', text: true },
+      { key: 'effect', label: 'Effect on the day', render: (r) => deltaNode(r.effect) },
+    ],
+    rows: data.meta.drivers || [],
+    sortKey: 'effect',
+    filename: 'forecast-drivers',
+  });
+  const accuracy = dataTable({
+    columns: [
+      { key: 'locationId', label: 'Store', text: true, value: (r) => ctx.loc(r.locationId).name, render: (r) => locCell(ctx, r.locationId) },
+      { key: 'weekly_error', label: 'Typical weekly miss', fmt: fmt.pct },
+      { key: 'naive_weekly_error', label: 'Last-year benchmark, weekly miss', fmt: fmt.pct },
+      { key: 'daily_error', label: 'Typical daily miss', fmt: fmt.pct },
+    ],
+    rows: data.meta.accuracy || [],
+    sortKey: 'weekly_error',
+    sortDir: 'asc',
+    filename: 'forecast-accuracy',
+  });
+
+  const node = h('div', {},
+    h('div', { class: 'grid kpis' }, tiles.filter(Boolean)),
+    card('Week by day and store', weekSub, weekSelect, weekTable),
+    card('Weekly net sales', `Actual and forecast, Monday–Sunday weeks · forecast through ${fmtDateLong(lastDate)}`, null, chartEl),
+    card('Forecast vs actual', 'Closed weeks since the forecast was made', trackRows.length ? csvButton(() => trackTable) : null,
+      trackRows.length ? trackTable.el : h('div', { class: 'muted small' }, `The first week to compare closes Sunday, ${fmtDateLong(addDays(trackFrom, 6))}.`)),
+    h('div', { class: 'grid two' },
+      card('Tourism by store', 'Extra sales when Los Angeles, Phoenix and San Diego schools are on break, beyond the normal seasonal curve', csvButton(() => tourism), tourism.el),
+      card('How accurate it is', 'Average miss when recent months were held back and forecast', null, accuracy.el)),
+    card('What moves daily sales', 'Effect on a day vs a normal day of the same weekday and season, learned from 2025–2026 Toast sales', csvButton(() => drivers), drivers.el),
+    h('div', { class: 'notice' },
+      h('b', {}, 'How the forecast works. '),
+      'One model across the stores learns each store’s weekday pattern and the seasonal curve from Toast daily net sales, then adds holidays, Lent (especially Fridays), rain and heat (NOAA, San Diego airport), local events and school breaks in the main visitor markets. Days after the next week use normal weather for the month. Menu price changes and new programs aren’t included. ',
+      run.made ? `Made ${fmtDateLong(run.made)}; ` : '',
+      `forecast loaded through ${fmtDateLong(lastDate)}.`,
+      run.note ? ` ${run.note}` : ''),
+  );
+  later(drawChart);
+  return node;
 }
