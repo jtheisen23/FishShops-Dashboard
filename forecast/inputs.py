@@ -47,6 +47,22 @@ WEATHER_OBS_END = D("2026-12-04")
 # NWS forecast 12/5-12/11/2026: sunny, highs 67-71F, no rain -> rain 0, hot 0.
 NWS_FORECAST_END = D("2026-12-11")
 
+# A weekly refresh adds the days since then (weather.py -> weather_recent.json):
+# observed rain and highs, then a 7-day forecast; later days use climatology.
+import json as _json, os as _os
+_recent = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "weather_recent.json")
+if _os.path.exists(_recent):
+    _w = _json.load(open(_recent))
+    _hot = set(HOT)
+    for _d, _v in _w["days"].items():
+        if _v["rain"] >= 0.01: RAIN[_d] = round(_v["rain"], 2)
+        else: RAIN.pop(_d, None)
+        if _v["hot"]: _hot.add(_d)
+        else: _hot.discard(_d)
+    HOT = sorted(_hot)
+    WEATHER_OBS_END = D(_w["obs_end"])
+    NWS_FORECAST_END = D(_w["forecast_end"])
+
 # ---- Lent / Easter (big for a seafood concept) ------------------------------
 EASTER = {2025: D("2025-04-20"), 2026: D("2026-04-05"), 2027: D("2027-03-28")}
 

@@ -28,26 +28,34 @@ Price changes, catering and other new programs are not in the model.
 
 ## Refreshing the forecast
 
-1. Export daily sales to `forecast/sales_daily.csv` (columns `locationId,location,date,netSales`):
+**Automatic, weekly.** `.github/workflows/forecast-refresh.yml` runs every Monday morning, started by the
+Worker's cron trigger (`25 15 * * 1`, after the nightly re-sync closes Sunday), with GitHub's own schedule
+as a later backup that skips if the forecast was already made that day. It:
 
-   ```bash
-   npx wrangler d1 execute fishshops --remote --json --command \
-     "SELECT location_id AS locationId, location_id AS location, business_date AS date, net_sales AS netSales FROM daily_sales" \
-     | python3 -c "import json,sys,csv; r=json.load(sys.stdin)[0]['results']; w=csv.DictWriter(open('forecast/sales_daily.csv','w'),r[0].keys()); w.writeheader(); w.writerows(r)"
-   ```
+1. exports daily sales from D1 through yesterday (`run_dates.py` works out every date from the run date);
+2. fetches weather since `inputs.py`'s last observed day (`weather.py`: NOAA NCEI observations, with
+   Open-Meteo filling the days NCEI doesn't have yet and the next 7 days);
+3. runs `forecast.py` (backtests on the last four 3-month windows, then the final fit);
+4. loads it with `export_sql.py --through auto`: the end of the current fiscal year, or at least 8 weeks
+   ahead, replacing the three forecast tables.
 
-2. Update the dates in `inputs.py` (rain and heat since the last run, the NWS 7-day forecast,
-   events and school calendars), then run the model (needs `pandas numpy scikit-learn holidays`):
+The job prints only counts and dates (this repository and its Actions logs are public) and commits
+nothing. Run it any time from *Actions → Forecast refresh → Run workflow*, optionally as of a past date.
 
-   ```bash
-   cd forecast && python3 forecast.py
-   ```
+**What still needs a person, about once a year:** the school-break, event and Easter calendars in
+`inputs.py` run through fiscal 2027. When a refresh would load past `INPUTS_THROUGH` in `run_dates.py`
+(around November 2027) the job stops with a message saying so: extend the calendars, then raise
+`INPUTS_THROUGH`. Weather observed before the last refresh can also be folded into `RAIN`/`HOT` in
+`inputs.py` (and `WEATHER_OBS_END` moved up); `weather.py` only reaches 92 days back.
 
-3. Load it. `--through` stops the forecast at a date, for example the end of a fiscal year:
+**By hand**, from `forecast/` (needs `pandas numpy scikit-learn holidays`):
 
-   ```bash
-   python3 export_sql.py --assets assets --through 2027-01-03 --note "" --out out/forecast.sql
-   npx wrangler d1 execute fishshops --remote --file forecast/out/forecast.sql
-   ```
+```bash
+# sales_daily.csv: columns locationId,location,date,netSales (see the workflow's "Export sales" step)
+RUN_DATE=2026-12-07 python3 weather.py          # optional; without it, inputs.py's weather is used
+RUN_DATE=2026-12-07 python3 forecast.py
+RUN_DATE=2026-12-07 python3 export_sql.py --assets assets --through auto --made 2026-12-07 --out out/forecast.sql
+npx wrangler d1 execute fishshops --remote --file forecast/out/forecast.sql
+```
 
 The SQL replaces the three forecast tables in one go; nothing else in D1 is touched.

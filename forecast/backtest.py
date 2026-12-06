@@ -1,5 +1,7 @@
 import numpy as np, pandas as pd, model as M
 
+NWS_END = M.NWS_FORECAST_END  # restored after each backtest
+
 sales = M.load_sales()
 
 def seasonal_naive(train, test):
@@ -28,7 +30,7 @@ def run(cut, end, alpha=1.0, weather="climatology"):
     clim = M.climatology()
     te["model"] = m.predict(te[["locationId", "date"]], clim)
     te["naive"] = seasonal_naive(tr, te)
-    M.NWS_FORECAST_END = pd.Timestamp("2026-12-11")
+    M.NWS_FORECAST_END = NWS_END
     return te
 
 def score(te, col):

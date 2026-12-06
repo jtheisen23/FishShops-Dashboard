@@ -1,0 +1,97 @@
+name: Forecast refresh
+
+# Weekly: reruns the sales forecast on Toast sales through yesterday, with fresh
+# weather, and replaces the Forecasting tab's tables in D1 (forecast/README.md).
+# Started Monday mornings by the Worker's cron trigger, after the nightly 7-day
+# re-sync; GitHub's own schedule below is a later backup that skips when the
+# forecast was already made today. This repository is public, so the job prints
+# only counts and dates: never sales or forecast figures. Nothing is committed.
+on:
+  workflow_dispatch:
+    inputs:
+      run_date:
+        description: 'Run as of this date (YYYY-MM-DD). Empty = today in San Diego.'
+        required: false
+  schedule:
+    - cron: '50 16 * * 1'   # backup: Mondays ~8:50am PST / 9:50am PDT
+
+concurrency:
+  group: forecast-refresh
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      IN_RUN_DATE: ${{ inputs.run_date }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install
+        run: |
+          npm ci --no-audit --no-fund > /dev/null
+          pip install --quiet pandas==3.1.2 numpy==2.4.6 scikit-learn==1.9.1 holidays==0.110
+
+      - name: Run date
+        id: run
+        run: |
+          if [ -n "$IN_RUN_DATE" ]; then
+            [[ "$IN_RUN_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "run_date must be YYYY-MM-DD"; exit 1; }
+            run_date="$IN_RUN_DATE"
+          else
+            run_date=$(TZ=America/Los_Angeles date +%F)
+          fi
+          made=$(npx wrangler d1 execute fishshops --remote --json --command "SELECT json_extract(value, '$.made') AS made FROM forecast_meta WHERE key = 'run'" 2>/dev/null \
+            | python3 -c "import json,sys; r=json.load(sys.stdin)[0]['results']; print(r[0]['made'] if r else '')" || true)
+          echo "run_date=$run_date" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" = "schedule" ] && [ "$made" = "$run_date" ]; then
+            echo "Forecast already made $made; nothing to do."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Export sales
+        if: steps.run.outputs.skip != 'true'
+        run: |
+          set -o pipefail
+          npx wrangler d1 execute fishshops --remote --json \
+            --command "SELECT location_id AS locationId, location_id AS location, business_date AS date, net_sales AS netSales FROM daily_sales ORDER BY business_date" 2>/dev/null \
+            | python3 -c "import json,sys,csv; r=json.load(sys.stdin)[0]['results']; w=csv.DictWriter(open('forecast/sales_daily.csv','w'),r[0].keys()); w.writeheader(); w.writerows(r); print(f'{len(r)} sales rows, {min(x[\"date\"] for x in r)} to {max(x[\"date\"] for x in r)}')"
+
+      - name: Weather
+        if: steps.run.outputs.skip != 'true'
+        working-directory: forecast
+        env:
+          RUN_DATE: ${{ steps.run.outputs.run_date }}
+        run: python3 weather.py
+
+      - name: Run the model
+        if: steps.run.outputs.skip != 'true'
+        working-directory: forecast
+        env:
+          RUN_DATE: ${{ steps.run.outputs.run_date }}
+        run: |
+          # The model's own printout includes forecast figures: keep it out of the public log.
+          if ! python3 forecast.py > /dev/null 2> err.txt; then
+            echo "The model failed: $(grep -E '^[A-Za-z]+(Error|Exception)' err.txt | tail -1 | cut -c1-200)"
+            exit 1
+          fi
+          python3 export_sql.py --assets assets --through auto --made "$RUN_DATE" --out out/forecast.sql
+
+      - name: Load into D1
+        if: steps.run.outputs.skip != 'true'
+        run: |
+          npx wrangler d1 execute fishshops --remote --file forecast/out/forecast.sql --yes > load.log 2>&1 || { grep -iE "error" load.log | head -5; exit 1; }
+          npx wrangler d1 execute fishshops --remote --json --command \
+            "SELECT COUNT(*) AS days, COUNT(DISTINCT location_id) AS stores, MIN(business_date) AS first, MAX(business_date) AS last FROM forecast_daily" 2>/dev/null \
+            | python3 -c "import json,sys,os; r=json.load(sys.stdin)[0]['results'][0]; s=f\"Forecast made ${{ steps.run.outputs.run_date }}: {r['days']} store-days for {r['stores']} stores, {r['first']} to {r['last']}\"; print(s); open(os.environ['GITHUB_STEP_SUMMARY'],'a').write(s+'\n')"

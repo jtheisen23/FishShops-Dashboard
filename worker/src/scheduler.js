@@ -1,10 +1,12 @@
-// Cron triggers (wrangler.toml [triggers]) start the Toast sync on GitHub
-// Actions. Cloudflare's scheduler fires on time; GitHub's own skipped most
+// Cron triggers (wrangler.toml [triggers]) start the Toast sync, and the
+// weekly forecast refresh, on GitHub Actions. Cloudflare's scheduler fires on time; GitHub's own skipped most
 // hourly runs. The Worker only dispatches the workflow; the sync itself runs
 // on GitHub, where it has the Toast credentials and no CPU-time limit.
 
 export const HOURLY_CRON = '17 * * * *';
 export const NIGHTLY_CRON = '40 11 * * *';
+// Mondays ~7:25am PST / 8:25am PDT, after the nightly re-sync has closed Sunday.
+export const FORECAST_CRON = '25 15 * * 1';
 
 const hourFormat = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', hourCycle: 'h23' });
 
@@ -24,8 +26,10 @@ export async function dispatchSync(env, { cron, scheduledTime }) {
     console.error('Toast sync not dispatched: set the GITHUB_DISPATCH_TOKEN secret and GITHUB_REPO variable');
     return { ok: false, reason: 'not configured' };
   }
-  const days = daysFor(cron, scheduledTime);
-  const res = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/toast-sync.yml/dispatches`, {
+  const forecast = cron === FORECAST_CRON;
+  const days = forecast ? null : daysFor(cron, scheduledTime);
+  const workflow = forecast ? 'forecast-refresh.yml' : 'toast-sync.yml';
+  const res = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/${workflow}/dispatches`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${token}`,
@@ -34,12 +38,16 @@ export async function dispatchSync(env, { cron, scheduledTime }) {
       'User-Agent': 'fishshops-dashboard-scheduler',
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ ref: env.GITHUB_REF || 'main', inputs: { days: String(days) } }),
+    body: JSON.stringify({ ref: env.GITHUB_REF || 'main', ...(forecast ? {} : { inputs: { days: String(days) } }) }),
   });
   if (res.status !== 204) {
     const detail = (await res.text()).slice(0, 300);
-    console.error(`Toast sync dispatch failed (${res.status}): ${detail}`);
+    console.error(`${workflow} dispatch failed (${res.status}): ${detail}`);
     return { ok: false, status: res.status };
+  }
+  if (forecast) {
+    console.log(`Forecast refresh dispatched (cron ${cron})`);
+    return { ok: true, workflow };
   }
   console.log(`Toast sync dispatched for the last ${days} day(s) (cron ${cron})`);
   return { ok: true, days };

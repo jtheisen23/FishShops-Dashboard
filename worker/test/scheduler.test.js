@@ -1,6 +1,6 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { daysFor, dispatchSync, HOURLY_CRON, NIGHTLY_CRON } from '../src/scheduler.js';
+import { daysFor, dispatchSync, FORECAST_CRON, HOURLY_CRON, NIGHTLY_CRON } from '../src/scheduler.js';
 
 const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; });
@@ -33,4 +33,13 @@ test('reports a missing token or a GitHub error instead of throwing', async () =
   globalThis.fetch = async () => new Response('Bad credentials', { status: 401 });
   const r = await dispatchSync({ GITHUB_DISPATCH_TOKEN: 'x', GITHUB_REPO: 'o/r' }, { cron: NIGHTLY_CRON, scheduledTime: Date.now() });
   assert.deepEqual(r, { ok: false, status: 401 });
+});
+
+test('the Monday cron dispatches the forecast refresh, with no inputs', async () => {
+  let call;
+  globalThis.fetch = async (url, init) => { call = { url, init }; return new Response(null, { status: 204 }); };
+  const r = await dispatchSync({ GITHUB_DISPATCH_TOKEN: 'tok', GITHUB_REPO: 'owner/repo' }, { cron: FORECAST_CRON, scheduledTime: Date.parse('2026-12-07T15:25:00Z') });
+  assert.deepEqual(r, { ok: true, workflow: 'forecast-refresh.yml' });
+  assert.equal(call.url, 'https://api.github.com/repos/owner/repo/actions/workflows/forecast-refresh.yml/dispatches');
+  assert.deepEqual(JSON.parse(call.init.body), { ref: 'main' });
 });
