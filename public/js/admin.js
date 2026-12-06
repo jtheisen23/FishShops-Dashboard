@@ -1,6 +1,25 @@
 // Admin tab: manage who can see which locations and sections.
 
-import { fmt, h } from './util.js';
+import { fmt, fmtStamp, h } from './util.js';
+
+/** "12 min ago", "3 hr ago", "4 days ago", then the date; the exact Pacific time on hover. */
+function ago(iso, now = Date.now()) {
+  const t = Date.parse(iso || '');
+  if (!Number.isFinite(t)) return null;
+  const min = Math.max(0, Math.round((now - t) / 60000));
+  if (min < 1) return 'just now';
+  if (min < 60) return `${min} min ago`;
+  if (min < 60 * 24) return `${Math.round(min / 60)} hr ago`;
+  if (min < 60 * 24 * 14) return `${Math.round(min / 1440)} day${Math.round(min / 1440) === 1 ? '' : 's'} ago`;
+  return fmtStamp(iso, 'America/Los_Angeles').replace(/,? \d{1,2}:\d{2}.*$/, '');
+}
+function lastLoginCell(u) {
+  if (!u.lastLogin && !u.lastSeen) return h('td', { class: 'text muted' }, 'Never');
+  const exact = (iso) => fmtStamp(iso, 'America/Los_Angeles', { withZone: true });
+  return h('td', { class: 'text', title: [u.lastLogin && `Signed in ${exact(u.lastLogin)}`, u.lastSeen && `Last active ${exact(u.lastSeen)}`].filter(Boolean).join('\n') },
+    h('div', {}, u.lastLogin ? ago(u.lastLogin) : '—'),
+    u.lastSeen ? h('div', { class: 'muted small' }, `active ${ago(u.lastSeen)}`) : null);
+}
 
 const SECTION_LABELS = { sales: 'Sales', discounts: 'Discounts & comps', labor: 'Labor', items: 'Menu items', sevenshifts: '7shifts' };
 
@@ -19,6 +38,7 @@ export async function adminView(ctx) {
   const rows = data.users.map((u) =>
     h('tr', {},
       h('td', { class: 'text' }, h('div', {}, u.email), u.name ? h('div', { class: 'muted small' }, u.name) : null),
+      lastLoginCell(u),
       h('td', { class: 'text' }, u.role === 'admin' ? 'Admin' : 'Viewer', u.active ? null : h('span', { class: 'pill' }, 'disabled')),
       h('td', { class: 'text' }, u.role === 'admin' || u.allLocations
         ? h('span', { class: 'pill on' }, 'All locations')
@@ -40,8 +60,8 @@ export async function adminView(ctx) {
         h('button', { class: 'btn primary', type: 'button', onclick: () => edit(null) }, 'Add user')),
       h('div', { class: 'table-wrap' },
         h('table', {},
-          h('thead', {}, h('tr', {}, ['User', 'Role', 'Locations', 'Can see', ''].map((l) => h('th', { class: 'text' }, l)))),
-          h('tbody', {}, rows.length ? rows : h('tr', {}, h('td', { class: 'text', colspan: 5 }, 'No users yet — add one.')))))),
+          h('thead', {}, h('tr', {}, ['User', 'Last login', 'Role', 'Locations', 'Can see', ''].map((l) => h('th', { class: 'text' }, l)))),
+          h('tbody', {}, rows.length ? rows : h('tr', {}, h('td', { class: 'text', colspan: 6 }, 'No users yet — add one.')))))),
     formHolder,
     await groupsCard(ctx),
     h('section', { class: 'card' },
