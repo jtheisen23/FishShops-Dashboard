@@ -8,6 +8,7 @@ import warnings; warnings.filterwarnings("ignore")
 import numpy as np, pandas as pd
 from sklearn.linear_model import Ridge
 from inputs import *
+import run_dates as R
 
 LOCS = ["PL", "PB", "EN", "OC"]
 TREND = False
@@ -29,7 +30,7 @@ HOLS = [h for h in HOL.holiday.unique() if not h.startswith("Closed")]
 def load_sales():
     s = pd.read_csv("sales_daily.csv", parse_dates=["date"])
     s = s[~((s.locationId == "OC") & (s.date < OC_OPEN + pd.Timedelta(days=1)))]  # pre-open + soft-open day
-    s = s[s.date <= D("2026-12-04")]               # 12/5 is today (not complete)
+    s = s[s.date <= R.SALES_END]                    # the run day itself isn't complete
     s = s[s.netSales > 200]                         # closed days (holidays, PL 12/9/25)
     return s[["locationId", "date", "netSales"]]
 
@@ -51,7 +52,7 @@ def weather_frame(dates, clim=None):
     return w[["date", "rain_flag", "rain_amt", "hot"]]
 
 def climatology():
-    d = pd.date_range("2025-01-01", "2026-11-30")
+    d = pd.date_range("2025-01-01", WEATHER_OBS_END)
     w = weather_frame(d); w["m"] = w.date.dt.month
     return w.groupby("m")[["rain_flag", "rain_amt", "hot"]].mean()
 

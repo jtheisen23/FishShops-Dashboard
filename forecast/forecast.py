@@ -4,6 +4,7 @@ Fiscal calendar: Monday-Sunday weeks; fiscal year starts on the Monday nearest J
 4-4-5 quarters (P3, P6, P9, P12 have 5 weeks; a 53rd week goes into P12).
 """
 import json, os, numpy as np, pandas as pd, model as M, backtest as B
+import run_dates as R
 from inputs import tourism_index, SCHOOL
 
 sales = M.load_sales()
@@ -26,18 +27,24 @@ def fiscal(d):
     return y, wk, p, (p - 1) // 3 + 1
 
 # ---------- Backtests (out-of-sample) ----------
-windows = [("2026-02-28", "2026-05-31"), ("2026-04-30", "2026-07-31"), ("2026-05-31", "2026-08-31"), ("2026-08-31", "2026-12-04")]
-bt = pd.concat([B.run(c, e, 1.0).assign(window=f"{c}→{e}") for c, e in windows])
-# Oceanside had only 7 weeks of history at the first cut-off (during its opening and Lent surge): score it on the later windows only
-bt = bt[~((bt.locationId == "OC") & (bt.window == f"{windows[0][0]}→{windows[0][1]}"))]
+# Four 3-month windows ending with the last complete day, each forecast from its start.
+_ends = [R.SALES_END - pd.DateOffset(months=3 * k) for k in (3, 2, 1, 0)]
+windows = [((e - pd.DateOffset(months=3)).strftime("%Y-%m-%d"), e.strftime("%Y-%m-%d")) for e in _ends]
+bt = pd.concat([B.run(c, e, 1.0).assign(window=f"{c}→{e}", cut=c) for c, e in windows])
+# A window that starts within 4 months of Oceanside's opening (its opening and Lent surge) doesn't score Oceanside
+bt = bt[~((bt.locationId == "OC") & (pd.to_datetime(bt.cut) < M.OC_OPEN + pd.Timedelta(days=120)))].drop(columns="cut")
 sc_model, sc_naive = B.score(bt, "model"), B.score(bt, "naive")
 bt["lr"] = np.log(bt.netSales / bt.model)
 
-tr = sales[sales.date <= "2025-11-30"]
-te = sales[(sales.date > "2025-11-30") & (sales.date <= "2026-11-30") & (sales.locationId != "OC")].copy()
-M.NWS_FORECAST_END = pd.Timestamp("2025-12-07")
+# Year-ahead test: the last 12 full months, forecast from the day before them (Oceanside has no year of history).
+_ya_end = (R.SALES_END + pd.Timedelta(days=1)).replace(day=1) - pd.Timedelta(days=1)
+_ya_cut = _ya_end - pd.DateOffset(years=1)
+tr = sales[sales.date <= _ya_cut]
+te = sales[(sales.date > _ya_cut) & (sales.date <= _ya_end) & (sales.locationId != "OC")].copy()
+_nws = M.NWS_FORECAST_END
+M.NWS_FORECAST_END = _ya_cut + pd.Timedelta(days=7)
 te["model"] = M.Model().fit(tr).predict(te[["locationId", "date"]], clim)
-M.NWS_FORECAST_END = pd.Timestamp("2026-12-11")
+M.NWS_FORECAST_END = _nws
 mo = te.set_index("date").groupby("locationId")[["netSales", "model"]].resample("MS").sum().reset_index()
 mo["err"] = mo.model / mo.netSales - 1
 yr_test = {L: dict(monthly_mape=float(g.err.abs().mean()), annual_bias=float(g.model.sum() / g.netSales.sum() - 1))
@@ -45,7 +52,7 @@ yr_test = {L: dict(monthly_mape=float(g.err.abs().mean()), annual_bias=float(g.m
 
 # ---------- Final model ----------
 m = M.Model().fit(sales)
-dates = pd.date_range("2026-11-30", "2028-01-02")
+dates = pd.date_range(R.WEEK_START, R.FORECAST_END)
 fut = pd.DataFrame([(L, d) for L in M.LOCS for d in dates], columns=["locationId", "date"])
 fut["forecast"] = m.predict(fut, clim)
 
@@ -107,9 +114,9 @@ fut["weekOf"] = fut.date - pd.to_timedelta(fut.date.dt.dayofweek, unit="D")
 def code_meta():
     files = ["model.py", "inputs.py", "backtest.py", "forecast.py"]
     return [{"label": f, "value": open(f).read(), "type": "code", "lang": "python"} for f in files] + [{"label": "Input", "value":
-        "sales_daily.csv: Fish Shop Toast daily net sales by location, 2025-01-01 to 2026-12-04 (Fish Shop connector, sales_summary "
-        "location_day); NOAA NCEI daily rain and highs at San Diego Lindbergh Field; NWS 7-day forecast of 12/5/2026; holidays, "
-        "local events and feeder-market school calendars in inputs.py"}]
+        f"sales_daily.csv: Fish Shop Toast daily net sales by location, 2025-01-01 to {R.SALES_END.date()} (dashboard D1 daily_sales); "
+        f"NOAA NCEI daily rain and highs at San Diego Lindbergh Field, recent days and a 7-day forecast from Open-Meteo, run {R.RUN.date()}; "
+        "holidays, local events and feeder-market school calendars in inputs.py"}]
 META = code_meta()
 os.makedirs("assets", exist_ok=True)
 def dump(name, rows): json.dump({"rows": rows, "meta": META}, open(f"assets/{name}.json", "w"), default=float)
@@ -131,8 +138,9 @@ for key in M.LOCS + [ALLKEY]:
                           days=int(len(p)), fy=fy, fweek=fw, period=per, quarter=qtr, compWeekOf=(w - pd.Timedelta(days=364)).strftime("%Y-%m-%d")))
 dump("forecast_weekly", wrows)
 
-# FY2027 periods, quarters and year (4-4-5)
-f27 = fut[(fut.date >= fy_start(2027)) & (fut.date < fy_start(2028))].copy()
+# Periods, quarters and year (4-4-5) of the fiscal year 8 weeks out
+FYP = R.PLAN_FY
+f27 = fut[(fut.date >= fy_start(FYP)) & (fut.date < fy_start(FYP + 1))].copy()
 f27["period"] = f27.weekOf.map(lambda w: fiscal(w)[2])
 prow = []
 for key in M.LOCS + [ALLKEY]:
@@ -140,17 +148,17 @@ for key in M.LOCS + [ALLKEY]:
     pers = []
     for per, g in g0.groupby("period"):
         p = g.groupby("date").forecast.sum().values
-        lo, hi = long_band(key, p, (g.date.min() - pd.Timestamp("2026-12-05")).days / 30.4)
-        x = dict(fy=2027, level="period", label=f"P{per}", period=per, quarter=(per - 1) // 3 + 1, locationId=key, location=NAMES[key],
+        lo, hi = long_band(key, p, (g.date.min() - R.RUN).days / 30.4)
+        x = dict(fy=FYP, level="period", label=f"P{per}", period=per, quarter=(per - 1) // 3 + 1, locationId=key, location=NAMES[key],
                  start=g.date.min().strftime("%Y-%m-%d"), end=g.date.max().strftime("%Y-%m-%d"), weeks=int(len(p) // 7),
                  forecast=r0(p.sum()), lo80=r0(lo), hi80=r0(hi))
         pers.append(x); prow.append(x)
     for qt in range(1, 5):
         ps = [x for x in pers if x["quarter"] == qt]; tot = sum(x["forecast"] for x in ps); lo, hi = combine(ps, tot)
-        prow.append(dict(fy=2027, level="quarter", label=f"Q{qt}", period=None, quarter=qt, locationId=key, location=NAMES[key],
+        prow.append(dict(fy=FYP, level="quarter", label=f"Q{qt}", period=None, quarter=qt, locationId=key, location=NAMES[key],
                          start=ps[0]["start"], end=ps[-1]["end"], weeks=sum(x["weeks"] for x in ps), forecast=r0(tot), lo80=r0(lo), hi80=r0(hi)))
     tot = sum(x["forecast"] for x in pers); lo, hi = combine(pers, tot)
-    prow.append(dict(fy=2027, level="year", label="FY2027", period=None, quarter=None, locationId=key, location=NAMES[key],
+    prow.append(dict(fy=FYP, level="year", label=f"FY{FYP}", period=None, quarter=None, locationId=key, location=NAMES[key],
                      start=pers[0]["start"], end=pers[-1]["end"], weeks=sum(x["weeks"] for x in pers), forecast=r0(tot), lo80=r0(lo), hi80=r0(hi)))
 dump("forecast_periods", prow)
 
@@ -189,7 +197,7 @@ dump("drivers", drv)
 
 # tourism: per-store effects (model) and seasonal profile (from Toast history)
 trows = []
-hist = sales[sales.date < "2026-12-01"].copy(); hist["md"] = hist.date.dt.strftime("%m-%d"); hist["wd"] = hist.date.dt.dayofweek <= 3
+hist = sales[sales.date <= R.SALES_END].copy(); hist["md"] = hist.date.dt.strftime("%m-%d"); hist["wd"] = hist.date.dt.dayofweek <= 3
 for L in M.LOCS:
     g = hist[hist.locationId == L]
     if L == "OC": g = g[g.date >= "2026-02-01"]
@@ -208,7 +216,7 @@ wins = []
 for mk, cal in SCHOOL.items():
     for kind in ["spring", "summer"]:
         for a, b in cal[kind]:
-            if b >= "2026-11-30":
+            if b >= R.WEEK_START.strftime("%Y-%m-%d"):
                 wins.append(dict(market=mk, kind="Spring break" if kind == "spring" else "Summer vacation", start=a, end=b))
 dump("tourism_windows", sorted(wins, key=lambda x: x["start"]))
 

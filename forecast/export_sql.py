@@ -13,11 +13,17 @@ from datetime import date
 
 p = argparse.ArgumentParser()
 p.add_argument("--assets", default="assets")
-p.add_argument("--through", default=None, help="last forecast date to load (YYYY-MM-DD)")
+p.add_argument("--through", default=None, help="last forecast date to load (YYYY-MM-DD), or 'auto': the end of this fiscal year, at least 8 weeks out")
 p.add_argument("--made", default=date.today().isoformat(), help="date the forecast was made")
 p.add_argument("--note", default="", help="one line shown under the forecast on the tab")
 p.add_argument("--out", default="out/forecast.sql")
 a = p.parse_args()
+if a.through == "auto":
+    import run_dates as R
+    if R.LOAD_THROUGH > R.INPUTS_THROUGH:
+        raise SystemExit(f"Loading through {R.LOAD_THROUGH.date()} needs the school, event and holiday calendars in inputs.py "
+                         f"extended past {R.INPUTS_THROUGH.date()} (then raise INPUTS_THROUGH in run_dates.py).")
+    a.through = R.LOAD_THROUGH.strftime("%Y-%m-%d")
 
 def rows(name):
     return json.load(open(os.path.join(a.assets, f"{name}.json")))["rows"]

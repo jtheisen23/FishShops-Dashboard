@@ -11,3 +11,4 @@ forecast/assets/
 forecast/out/
 forecast/*.csv
 forecast/__pycache__/
+forecast/weather_recent.json
