@@ -15,14 +15,14 @@ const JSON_HEADERS = {
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: JSON_HEADERS });
 
-async function route(request, env) {
+async function route(request, env, ctx) {
   const url = new URL(request.url);
   const { pathname } = url;
   const method = request.method;
 
   if (pathname === '/api/health') return json({ ok: true });
 
-  const user = await authenticate(request, env);
+  const user = await authenticate(request, env, ctx);
 
   if (method === 'GET') {
     switch (pathname) {
@@ -81,9 +81,9 @@ async function route(request, env) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     try {
-      return await route(request, env);
+      return await route(request, env, ctx);
     } catch (err) {
       if (err instanceof HttpError) return json({ error: err.message }, err.status);
       console.error(err);

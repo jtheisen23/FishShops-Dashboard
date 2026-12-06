@@ -98,7 +98,7 @@ async function identify(request, env) {
   if (env.AUTH_MODE === 'dev') {
     // Local development only (set in .dev.vars, never in wrangler.toml).
     if (!env.DEV_USER_EMAIL) throw new HttpError(500, 'AUTH_MODE=dev requires DEV_USER_EMAIL');
-    return env.DEV_USER_EMAIL.toLowerCase();
+    return { email: env.DEV_USER_EMAIL.toLowerCase(), loginAt: null };
   }
   const teamDomain = (env.ACCESS_TEAM_DOMAIN || '').replace(/^https?:\/\//, '').replace(/\/$/, '');
   if (!teamDomain || !env.ACCESS_AUD) {
@@ -108,7 +108,9 @@ async function identify(request, env) {
   if (!token) throw new HttpError(401, 'Not signed in');
   const claims = await verifyAccessJwt(token, { teamDomain, audience: env.ACCESS_AUD });
   if (!claims.email) throw new HttpError(403, 'Service tokens cannot use the dashboard');
-  return String(claims.email).toLowerCase();
+  // iat: when Access issued this token, i.e. when the person signed in.
+  const loginAt = typeof claims.iat === 'number' ? new Date(claims.iat * 1000).toISOString() : null;
+  return { email: String(claims.email).toLowerCase(), loginAt };
 }
 
 function bootstrapAdmins(env) {
@@ -124,8 +126,31 @@ function bootstrapAdmins(env) {
  * Returns the signed-in user with resolved permissions:
  * { email, name, role, isAdmin, locations: string[], sections: {sales,discounts,labor,items} }
  */
-export async function authenticate(request, env) {
-  const email = await identify(request, env);
+const SEEN_EVERY_MS = 10 * 60 * 1000;
+
+/**
+ * Records a sign-in (when the Access token is newer than the stored one) and
+ * activity, writing a row only when something changed or 10 minutes passed.
+ * Never fails the request.
+ */
+export async function recordActivity(env, email, loginAt, now = Date.now()) {
+  const seen = new Date(now).toISOString();
+  const staleBefore = new Date(now - SEEN_EVERY_MS).toISOString();
+  try {
+    await env.DB.prepare(
+      `INSERT INTO user_activity (email, last_login, last_seen) VALUES (?1, ?2, ?3)
+       ON CONFLICT(email) DO UPDATE SET
+         last_login = CASE WHEN excluded.last_login > COALESCE(user_activity.last_login, '') THEN excluded.last_login ELSE user_activity.last_login END,
+         last_seen = excluded.last_seen
+       WHERE COALESCE(user_activity.last_seen, '') < ?4 OR excluded.last_login > COALESCE(user_activity.last_login, '')`,
+    ).bind(email, loginAt, seen, staleBefore).run();
+  } catch (err) {
+    console.error('Could not record activity', err.message);
+  }
+}
+
+export async function authenticate(request, env, ctx) {
+  const { email, loginAt } = await identify(request, env);
   const row = await env.DB.prepare('SELECT * FROM users WHERE email = ? AND active = 1').bind(email).first();
   const isBootstrap = bootstrapAdmins(env).has(email);
 
@@ -147,6 +172,9 @@ export async function authenticate(request, env) {
   }
 
   const sections = Object.fromEntries(SECTIONS.map((s) => [s, isAdmin || !!row?.[`can_${s}`]]));
+  const write = recordActivity(env, email, loginAt);
+  if (ctx?.waitUntil) ctx.waitUntil(write);
+  else await write;
   return {
     email,
     name: row?.name || '',

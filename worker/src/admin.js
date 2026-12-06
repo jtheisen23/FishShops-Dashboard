@@ -7,11 +7,13 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export async function listUsers(env, user) {
   requireAdmin(user);
-  const [{ results: users }, { results: links }, { results: locations }] = await env.DB.batch([
+  const [{ results: users }, { results: links }, { results: locations }, { results: activity }] = await env.DB.batch([
     env.DB.prepare('SELECT * FROM users ORDER BY role, email'),
     env.DB.prepare('SELECT email, location_id FROM user_locations'),
     env.DB.prepare('SELECT id, name FROM locations ORDER BY sort_order, name'),
+    env.DB.prepare('SELECT email, last_login, last_seen FROM user_activity'),
   ]);
+  const seen = new Map(activity.map((a) => [a.email.toLowerCase(), a]));
   const byEmail = new Map();
   for (const l of links) {
     const key = l.email.toLowerCase();
@@ -28,6 +30,8 @@ export async function listUsers(env, user) {
       locations: byEmail.get(u.email.toLowerCase()) || [],
       sections: Object.fromEntries(SECTIONS.map((s) => [s, !!u[`can_${s}`]])),
       updatedAt: u.updated_at,
+      lastLogin: seen.get(u.email.toLowerCase())?.last_login || null,
+      lastSeen: seen.get(u.email.toLowerCase())?.last_seen || null,
     })),
     locations,
     bootstrapAdmins: String(env.BOOTSTRAP_ADMINS || '')
