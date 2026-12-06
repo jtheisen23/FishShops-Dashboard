@@ -25,6 +25,8 @@ days = {}
 sources = {"ncei": 0, "open-meteo": 0}
 
 try:
+    if start > obs_end:
+        raise LookupError("no observed days needed")
     q = urllib.parse.urlencode(dict(dataset="daily-summaries", stations=STATION, dataTypes="PRCP,TMAX", units="standard",
                                     startDate=start.strftime("%Y-%m-%d"), endDate=obs_end.strftime("%Y-%m-%d"), format="json"))
     for r in get(f"https://www.ncei.noaa.gov/access/services/data/v1?{q}"):
@@ -32,6 +34,8 @@ try:
             continue
         days[r["DATE"][:10]] = dict(rain=float(r["PRCP"]), hot=float(r["TMAX"]) >= 80, source="ncei")
         sources["ncei"] += 1
+except LookupError:
+    pass
 except Exception as e:
     print(f"NCEI unavailable ({type(e).__name__}); using Open-Meteo for observed days", file=sys.stderr)
 
