@@ -1,0 +1,19 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { remainingShare } from '../../public/js/util.js';
+
+// A store that does 20% of a day's sales at 11am, 30% at noon, 50% at 6pm.
+const shares = { 11: 0.2, 12: 0.3, 18: 0.5 };
+const close = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
+
+test('the rest of the day after the last read from Toast, in Pacific time', () => {
+  close(remainingShare(shares, '2026-12-07T17:00:00Z'), 1);    // 9:00am PST: nothing sold yet
+  close(remainingShare(shares, '2026-12-07T19:30:00Z'), 0.9);  // 11:30am: half the 11am hour is left
+  close(remainingShare(shares, '2026-12-07T21:00:00Z'), 0.5);  // 1:00pm: only the evening
+  close(remainingShare(shares, '2026-12-08T03:00:00Z'), 0);    // 7:00pm: the day is done
+});
+
+test('no read today means the whole day is ahead; no history gives no shape', () => {
+  assert.equal(remainingShare(shares, null), 1);
+  assert.equal(remainingShare({}, '2026-12-07T19:30:00Z'), null);
+});

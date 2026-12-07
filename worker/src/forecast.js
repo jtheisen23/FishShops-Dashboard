@@ -52,12 +52,29 @@ export async function forecast(env, url, user, today = pacificDate.format(new Da
   const weeklyRows = weekly.results.filter((r) => (r.location_id === 'ALL' ? showsAll : true));
 
   const first = daily.results[0].business_date;
-  const { results: actual } = await env.DB.prepare(
-    `SELECT location_id, business_date, net_sales FROM daily_sales
-      WHERE business_date BETWEEN ? AND ? AND location_id IN (${inList}) ORDER BY business_date`,
-  )
-    .bind(shift(first, -ACTUAL_LOOKBACK_DAYS), today, ...locations)
-    .all();
+  const [{ results: actual }, { results: hourly }, { results: synced }] = await env.DB.batch([
+    env.DB.prepare(
+      `SELECT location_id, business_date, net_sales FROM daily_sales
+        WHERE business_date BETWEEN ? AND ? AND location_id IN (${inList}) ORDER BY business_date`,
+    ).bind(shift(first, -ACTUAL_LOOKBACK_DAYS), today, ...locations),
+    // Today's usual shape: each store's share of the day's sales by hour, over
+    // the last 8 of the same weekday, to forecast the hours still to come.
+    env.DB.prepare(
+      `SELECT location_id, hour, SUM(net_sales) AS net_sales FROM hourly_sales
+        WHERE business_date BETWEEN ? AND ? AND strftime('%w', business_date) = strftime('%w', ?)
+          AND location_id IN (${inList})
+        GROUP BY location_id, hour`,
+    ).bind(shift(today, -56), shift(today, -1), today, ...locations),
+    // When today's sales were last read from Toast, per store.
+    env.DB.prepare(`SELECT location_id, synced_at FROM sync_log WHERE business_date = ? AND location_id IN (${inList})`)
+      .bind(today, ...locations),
+  ]);
+  const hourShare = {};
+  for (const id of locations) {
+    const rows = hourly.filter((r) => r.location_id === id && r.net_sales > 0);
+    const total = rows.reduce((s, r) => s + r.net_sales, 0);
+    if (total > 0) hourShare[id] = Object.fromEntries(rows.map((r) => [r.hour, r.net_sales / total]));
+  }
 
   const parsed = {};
   for (const { key, value } of meta.results) {
@@ -68,5 +85,13 @@ export async function forecast(env, url, user, today = pacificDate.format(new Da
     if (Array.isArray(parsed[k])) parsed[k] = parsed[k].filter((r) => locations.includes(r.locationId));
   }
 
-  return { locations, daily: daily.results, weekly: weeklyRows, actual, meta: parsed, combinedRange: showsAll };
+  return {
+    locations,
+    daily: daily.results,
+    weekly: weeklyRows,
+    actual,
+    meta: parsed,
+    combinedRange: showsAll,
+    today: { date: today, hourShare, syncedAt: Object.fromEntries(synced.map((r) => [r.location_id, r.synced_at])) },
+  };
 }
