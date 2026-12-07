@@ -29,7 +29,7 @@ Price changes, catering and other new programs are not in the model.
 ## Refreshing the forecast
 
 **Automatic, weekly.** `.github/workflows/forecast-refresh.yml` runs every Monday morning, started by the
-Worker's cron trigger (`25 15 * * 1`, after the nightly re-sync closes Sunday), with GitHub's own schedule
+Worker's cron trigger (`25 15 * * MON`, after the nightly re-sync closes Sunday), with GitHub's own schedule
 as a later backup that skips if the forecast was already made that day. It:
 
 1. exports daily sales from D1 through yesterday (`run_dates.py` works out every date from the run date);
