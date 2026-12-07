@@ -6,7 +6,7 @@ import { barChart, lineChart } from './charts.js';
 import { logFileHref, shareMenu } from './logshare.js';
 import {
   addDays, bucketLabel, bucketize, bucketsFor, change, dataTable, daysBetween, deltaNode, div, eachDate, fmt, fmtDate, fmtDateLong, fmtRange,
-  fmtStamp, fmtWeekday, h, ICON_DOWN, ICON_UP, localToday, parseStamp, sumBy, svgIcon, toDate, totals, WEEKDAYS,
+  fmtStamp, fmtWeekday, h, ICON_DOWN, ICON_UP, localToday, parseStamp, remainingShare, sumBy, svgIcon, toDate, totals, WEEKDAYS,
 } from './util.js';
 
 // ---------------------------------------------------------------------------
@@ -1534,7 +1534,25 @@ export async function forecast(ctx) {
   const days7 = (m) => eachDate(m, addDays(m, 6));
   const fcDay = (id, d) => fc.get(key(id, d))?.forecast ?? null;
   // A day counts as booked once it has passed and Toast has sales for it; otherwise the forecast.
-  const dayValue = (id, d) => (d < today && act.has(key(id, d)) ? act.get(key(id, d)) : fcDay(id, d));
+  // Today: sales so far (as of the last hourly read from Toast) plus the
+  // forecast for the hours still to come, from the store's usual hourly shape.
+  const todayInfo = data.today || {};
+  const restToday = (id) => {
+    const f = fcDay(id, today);
+    if (f === null) return null;
+    const share = remainingShare(todayInfo.hourShare?.[id], todayInfo.syncedAt?.[id]);
+    const soFar = act.get(key(id, today)) ?? 0;
+    return share === null ? Math.max(0, f - soFar) : f * share;
+  };
+  /** Sales Toast has recorded for a day (today: so far), or null. */
+  const bookedPart = (id, d) => (d <= today && act.has(key(id, d)) ? act.get(key(id, d)) : null);
+  /** The forecast part of a day: all of a future day, the rest of today, none of a past day with sales. */
+  const restPart = (id, d) => (d === today ? restToday(id) : d < today && act.has(key(id, d)) ? null : fcDay(id, d));
+  const dayValue = (id, d) => {
+    const b = bookedPart(id, d);
+    const r = restPart(id, d);
+    return b === null && r === null ? null : (b ?? 0) + (r ?? 0);
+  };
   const sum = (vals) => (vals.some((v) => v !== null) ? vals.reduce((s, v) => s + (v ?? 0), 0) : null);
   const actualWeek = (id, m) => sum(days7(m).map((d) => act.get(key(id, d)) ?? null));
   const forecastWeek = (id, m) => sum(days7(m).map((d) => fcDay(id, d)));
@@ -1565,6 +1583,7 @@ export async function forecast(ctx) {
   const sameStoreChange = lyTotal ? change(sum(sameStores.map((id) => storeTotals[id])), lyTotal) : null;
   const allRange = data.combinedRange ? wk.get(key('ALL', W)) : null;
   const booked = (id, d) => d < today && act.has(key(id, d));
+  const partial = (id, d) => d === today && act.has(key(id, d));
 
   const headRow = h('tr', {}, h('th', { class: 'text' }, 'Day'), ids.map((id) => h('th', {}, ctx.loc(id).name)), h('th', {}, 'Total'), h('th', { class: 'text' }, "What's moving it"));
   const dayRows = days7(W).map((d) => {
@@ -1574,7 +1593,11 @@ export async function forecast(ctx) {
     const closed = tags.has('Closed');
     return h('tr', {},
       h('td', { class: 'text' }, `${fmtWeekday(d)} ${fmtDate(d)}`),
-      ids.map((id, i) => h('td', { title: booked(id, d) ? 'Booked (Toast)' : 'Forecast' }, closed ? 'Closed' : booked(id, d) ? h('b', {}, fmt.money(vals[i])) : fmt.money(vals[i]))),
+      ids.map((id, i) => h('td', { title: booked(id, d) ? 'Booked (Toast)' : partial(id, d) ? `${fmt.money(bookedPart(id, d))} so far + ${fmt.money(restPart(id, d))} forecast for the rest of the day` : 'Forecast' },
+        closed ? 'Closed'
+          : booked(id, d) ? h('b', {}, fmt.money(vals[i]))
+            : partial(id, d) ? h('div', {}, fmt.money(vals[i]), h('div', { class: 'muted small' }, h('b', {}, fmt.money(bookedPart(id, d))), ' so far'))
+              : fmt.money(vals[i]))),
       h('td', {}, closed ? '—' : fmt.money(sum(vals))),
       h('td', { class: 'text muted', style: { whiteSpace: 'normal', minWidth: '14em' } }, [...tags].filter((t) => t !== 'Closed').join('; ')));
   });
@@ -1590,15 +1613,15 @@ export async function forecast(ctx) {
   ];
   const weekTable = h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, headRow), h('tbody', {}, dayRows), h('tfoot', {}, footRows)));
   const fw = fiscalOf(W);
-  const weekSub = `${fmtDateLong(W)} – ${fmtDateLong(addDays(W, 6))} · fiscal ${fw.year}, period ${fw.period}, week ${fw.week}${W === thisMon ? ' · bold = booked in Toast' : ''}`;
+  const weekSub = `${fmtDateLong(W)} – ${fmtDateLong(addDays(W, 6))} · fiscal ${fw.year}, period ${fw.period}, week ${fw.week}${W === thisMon ? ' · bold = booked in Toast; today = sales so far + forecast for the rest of the day' : ''}`;
 
   // ---- KPI tiles
   const comingTotal = weeks.includes(comingMon) ? sum(ids.map((id) => forecastWeek(id, comingMon))) : null;
   const comingLy = Object.fromEntries(ids.map((id) => [id, actualWeek(id, addDays(comingMon, -364))]));
   const comingSame = ids.filter((id) => comingLy[id]);
   const comingChange = comingSame.length ? change(sum(comingSame.map((id) => forecastWeek(id, comingMon))), sum(comingSame.map((id) => comingLy[id]))) : null;
-  const thisBooked = sum(ids.map((id) => sum(days7(thisMon).filter((d) => booked(id, d)).map((d) => act.get(key(id, d))))));
-  const thisRest = sum(ids.map((id) => sum(days7(thisMon).filter((d) => !booked(id, d)).map((d) => fcDay(id, d)))));
+  const thisBooked = sum(ids.map((id) => sum(days7(thisMon).map((d) => bookedPart(id, d)))));
+  const thisRest = sum(ids.map((id) => sum(days7(thisMon).map((d) => restPart(id, d)))));
   const comingLyTotal = comingSame.length ? sum(comingSame.map((id) => comingLy[id])) : null;
   const tiles = [
     forecastKpi('This week (Monday–Sunday)', (thisBooked ?? 0) + (thisRest ?? 0), null, null, `${fmt.money(thisBooked)} booked + ${fmt.money(thisRest)} forecast`),
@@ -1610,8 +1633,8 @@ export async function forecast(ctx) {
   const fy = fiscalOf(today);
   if (lastDate >= fy.end) {
     const fyDays = eachDate(fy.start, fy.end);
-    const fyBooked = sum(ids.map((id) => sum(fyDays.filter((d) => booked(id, d)).map((d) => act.get(key(id, d))))));
-    const fyRest = sum(ids.map((id) => sum(fyDays.filter((d) => !booked(id, d)).map((d) => fcDay(id, d)))));
+    const fyBooked = sum(ids.map((id) => sum(fyDays.map((d) => bookedPart(id, d)))));
+    const fyRest = sum(ids.map((id) => sum(fyDays.map((d) => restPart(id, d)))));
     // Year over year on 52 weeks for the stores open all of last fiscal year.
     const prev = fiscalOf(addDays(fy.start, -1));
     const prevDays = eachDate(prev.start, addDays(prev.start, 363));

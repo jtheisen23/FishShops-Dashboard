@@ -411,3 +411,25 @@ export function deltaNode(value, { invert = false, formatter = fmt.signedPct } =
   const cls = Math.abs(value) < 0.0005 ? '' : good ? 'pos' : 'neg';
   return h('span', { class: cls }, formatter(value));
 }
+
+const pacificClock = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', minute: 'numeric', hourCycle: 'h23' });
+/**
+ * Share of a day's sales still to come after `syncedAt` (when Toast was last
+ * read), from the store's usual share of sales by hour. Hours before 5am count
+ * as after midnight. No read yet today: the whole day is still to come.
+ */
+export function remainingShare(shares, syncedAt) {
+  const entries = Object.entries(shares || {});
+  if (!entries.length) return null;
+  const t = parseStamp(syncedAt);
+  if (!t) return 1;
+  const [hh, mm] = pacificClock.format(t).split(':').map(Number);
+  const late = (h) => (h < 5 ? h + 24 : h);
+  const cut = late(hh % 24) + mm / 60;
+  let rest = 0;
+  for (const [h, share] of entries) {
+    const start = late(Number(h));
+    rest += share * Math.min(1, Math.max(0, start + 1 - cut));
+  }
+  return Math.min(1, Math.max(0, rest));
+}
