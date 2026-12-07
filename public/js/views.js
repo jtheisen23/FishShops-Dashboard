@@ -1523,7 +1523,7 @@ export async function forecast(ctx) {
   const ids = data.locations;
   const today = localToday();
   const thisMon = mondayOf(today);
-  const comingMon = toDate(today).getUTCDay() === 1 ? today : addDays(thisMon, 7);
+  const comingMon = addDays(thisMon, 7); // next week; on a Monday this week has just started
   const lastDate = data.daily[data.daily.length - 1].business_date;
   const run = data.meta.run || {};
 
@@ -1566,7 +1566,7 @@ export async function forecast(ctx) {
   if (!weeks.includes(forecastState.week)) forecastState.week = weeks.includes(comingMon) ? comingMon : weeks[0];
   const weekLabel = (m) => {
     const f = fiscalOf(m);
-    const tag = m === thisMon ? 'This week: ' : m === comingMon ? 'Coming week: ' : '';
+    const tag = m === thisMon ? 'This week: ' : m === comingMon ? 'Next week: ' : '';
     return `${tag}${fmtDate(m)} – ${fmtDate(addDays(m, 6))} (P${f.period} wk ${f.week})`;
   };
   const weekSelect = h('select', { 'aria-label': 'Week', onchange: (e) => { forecastState.week = e.target.value; ctx.rerender(); } },
@@ -1637,7 +1637,7 @@ export async function forecast(ctx) {
       lastForecast ? `vs forecast (${fmt.money(lastForecast)})${lastPairs.length < ids.length * 7 ? `, ${lastPairs.length} store-days with both` : ''}` : null,
       lastForecast ? null : 'No forecast was loaded for that week'),
     forecastKpi('This week (Monday–Sunday)', (thisBooked ?? 0) + (thisRest ?? 0), null, null, `${fmt.money(thisBooked ?? 0)} booked + ${fmt.money(thisRest ?? 0)} forecast`),
-    comingTotal !== null && forecastKpi(`Coming week (from Mon ${fmtDate(comingMon)})`, comingTotal, comingChange,
+    comingTotal !== null && forecastKpi(`Next week (${fmtDate(comingMon)} – ${fmtDate(addDays(comingMon, 6))})`, comingTotal, comingChange,
       `vs same week last year${comingSame.length < ids.length ? ', same stores' : ''}${comingLyTotal ? ` (${fmt.money(comingLyTotal)})` : ''}`),
   ];
   let fyTotal = null;
@@ -1779,7 +1779,7 @@ export async function forecast(ctx) {
 
   const allStores = !!data.combinedRange;
   const takeaway = h('p', { class: 'forecast-take' },
-    `The coming Monday–Sunday week is forecast at `, h('b', {}, fmt.money(comingTotal)),
+    `Next week (${fmtDate(comingMon)} – ${fmtDate(addDays(comingMon, 6))}) is forecast at `, h('b', {}, fmt.money(comingTotal)),
     ` ${ids.length === 1 ? `at ${ctx.loc(ids[0]).name}` : allStores ? `across all ${ids.length} locations` : `across the ${ids.length} selected locations`}`,
     comingChange !== null ? [', ', h('b', {}, fmt.signedPct(comingChange)), ` vs the same week last year${comingSame.length < ids.length ? ' for the stores open then' : ''}`] : null,
     '.',
