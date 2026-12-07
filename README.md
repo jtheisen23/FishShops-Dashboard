@@ -174,7 +174,14 @@ centers or discount names into reporting groups, e.g. "Draft", "Draft Beer" and 
 applied when the dashboard reads data, so they cover all history immediately and never change the
 stored Toast data.
 
-People also have to be allowed by the Access policy (step 3.3) to reach the sign-in page.
+People also have to be allowed by an Access policy to be sent a sign-in code; Access sends
+nothing, and shows no error, to anyone else. The Admin tab keeps one policy up to date for you:
+create a reusable Access policy (e.g. "Dashboard users"), attach it to the dashboard's Access
+application, put its ID in `ACCESS_POLICY_ID` and your account ID in `CF_ACCOUNT_ID` in
+`wrangler.toml`, and add a Worker secret `CF_ACCESS_TOKEN`: an API token (My Profile → API Tokens →
+Create custom token) with the account permission **Access: Apps and Policies → Edit**. Saving,
+disabling or removing a user then rewrites that policy to the active users plus `BOOTSTRAP_ADMINS`,
+and the nightly cron re-applies it. Other policies on the application are left alone.
 
 ## How numbers are calculated
 

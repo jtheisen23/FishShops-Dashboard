@@ -2,6 +2,7 @@
 
 import { HttpError, requireAdmin, SECTIONS } from './auth.js';
 import { EXCLUDED_JOBS, MIX_DIMENSIONS } from './api.js';
+import { accessSyncConfigured, syncAccess } from './accesssync.js';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -38,6 +39,7 @@ export async function listUsers(env, user) {
       .split(',')
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean),
+    accessSync: accessSyncConfigured(env),
   };
 }
 
@@ -86,7 +88,7 @@ export async function saveUser(env, user, body) {
     ),
   ];
   await env.DB.batch(stmts);
-  return { ok: true };
+  return { ok: true, access: await syncAccess(env) };
 }
 
 export async function deleteUser(env, user, email) {
@@ -98,7 +100,13 @@ export async function deleteUser(env, user, email) {
     env.DB.prepare('DELETE FROM users WHERE email = ?').bind(email),
     env.DB.prepare('INSERT INTO audit_log (actor, action, detail) VALUES (?, ?, ?)').bind(user.email, 'delete_user', email),
   ]);
-  return { ok: true };
+  return { ok: true, access: await syncAccess(env) };
+}
+
+/** Rewrites the Cloudflare Access sign-in list from the users table now. */
+export async function syncSignIn(env, user) {
+  requireAdmin(user);
+  return { access: await syncAccess(env) };
 }
 
 export async function auditLog(env, user) {

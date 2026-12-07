@@ -26,6 +26,11 @@ GITHUB_REPO = "jtheisen23/FishShops-Dashboard"
 ACCESS_TEAM_DOMAIN = "thefishshops.cloudflareaccess.com"
 # Application Audience (AUD) tag from Zero Trust > Access > Applications > your app.
 ACCESS_AUD = "c7af2fadd00243e523044e082dca3a453a0bc9fb4ded6da1b5c03a1e42abc638"
+# Access policy the Admin tab keeps in step with its users, so new users get
+# sign-in codes (worker/src/accesssync.js). The API token (CF_ACCESS_TOKEN,
+# Access: Apps and Policies Edit) is a secret set in the Cloudflare dashboard.
+CF_ACCOUNT_ID = "f1e56d9eb3d8fe48a6aa4138f2560e57"
+ACCESS_POLICY_ID = "e8ae8fa9-447a-45fd-b2a1-2a20744af39d"
 # BOOTSTRAP_ADMINS (comma-separated emails that are always admins) is set as a
 # secret in the Cloudflare dashboard so it isn't published in this repo.
 

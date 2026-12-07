@@ -5,7 +5,8 @@ import { authenticate, HttpError } from './auth.js';
 import * as api from './api.js';
 import * as admin from './admin.js';
 import { forecast } from './forecast.js';
-import { dispatchSync } from './scheduler.js';
+import { dispatchSync, NIGHTLY_CRON } from './scheduler.js';
+import { syncAccess } from './accesssync.js';
 
 const JSON_HEADERS = {
   'Content-Type': 'application/json; charset=utf-8',
@@ -60,10 +61,11 @@ async function route(request, env, ctx) {
   }
 
   if ((pathname === '/api/admin/users' && (method === 'POST' || method === 'DELETE')) ||
-      (pathname === '/api/admin/groups' && method === 'POST')) {
+      ((pathname === '/api/admin/groups' || pathname === '/api/admin/access-sync') && method === 'POST')) {
     // Same-origin check: blocks cross-site form posts riding the Access cookie.
     const origin = request.headers.get('Origin');
     if (origin && origin !== url.origin) throw new HttpError(403, 'Cross-origin request refused');
+    if (pathname === '/api/admin/access-sync') return json(await admin.syncSignIn(env, user));
     if (method === 'POST') {
       let body;
       try {
@@ -92,7 +94,12 @@ export default {
   },
 
   // Cron triggers from wrangler.toml: start the Toast sync on GitHub Actions.
+  // The nightly run also re-applies the Access sign-in list, in case it was
+  // edited by hand in Zero Trust.
   async scheduled(event, env, ctx) {
     ctx.waitUntil(dispatchSync(env, { cron: event.cron, scheduledTime: event.scheduledTime }));
+    if (event.cron === NIGHTLY_CRON) {
+      ctx.waitUntil(syncAccess(env).then((r) => r.status === 'error' && console.error('Access sync:', r.message)));
+    }
   },
 };
