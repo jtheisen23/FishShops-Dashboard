@@ -417,17 +417,23 @@ export function deltaNode(value, { invert = false, formatter = fmt.signedPct } =
 const pacificClock = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', minute: 'numeric', hourCycle: 'h23' });
 /**
  * Share of a day's sales still to come after `syncedAt` (when Toast was last
- * read), from the store's usual share of sales by hour. Hours before 5am count
- * as after midnight. No read yet today: the whole day is still to come.
+ * read), from the store's usual share of sales by hour. Sales hours before 5am
+ * belong to the night after the business date. `date` is the business date
+ * (Pacific); a read early that morning, before opening, leaves the whole day,
+ * and a read after midnight counts as late night. No read yet today: the
+ * whole day is still to come.
  */
-export function remainingShare(shares, syncedAt) {
+export function remainingShare(shares, syncedAt, date) {
   const entries = Object.entries(shares || {});
   if (!entries.length) return null;
   const t = parseStamp(syncedAt);
   if (!t) return 1;
+  const syncDate = pacificDate.format(t);
+  if (date && syncDate < date) return 1;
   const [hh, mm] = pacificClock.format(t).split(':').map(Number);
   const late = (h) => (h < 5 ? h + 24 : h);
-  const cut = late(hh % 24) + mm / 60;
+  const nextDay = date ? syncDate > date : hh % 24 < 5;
+  const cut = (nextDay ? (hh % 24) + 24 : hh % 24) + mm / 60;
   let rest = 0;
   for (const [h, share] of entries) {
     const start = late(Number(h));

@@ -1540,7 +1540,7 @@ export async function forecast(ctx) {
   const restToday = (id) => {
     const f = fcDay(id, today);
     if (f === null) return null;
-    const share = remainingShare(todayInfo.hourShare?.[id], todayInfo.syncedAt?.[id]);
+    const share = remainingShare(todayInfo.hourShare?.[id], todayInfo.syncedAt?.[id], today);
     const soFar = act.get(key(id, today)) ?? 0;
     return share === null ? Math.max(0, f - soFar) : f * share;
   };
@@ -1623,8 +1623,20 @@ export async function forecast(ctx) {
   const thisBooked = sum(ids.map((id) => sum(days7(thisMon).map((d) => bookedPart(id, d)))));
   const thisRest = sum(ids.map((id) => sum(days7(thisMon).map((d) => restPart(id, d)))));
   const comingLyTotal = comingSame.length ? sum(comingSame.map((id) => comingLy[id])) : null;
+  // Last full week: what Toast recorded vs the forecast loaded for it (made at the start of that week).
+  const lastMon = addDays(thisMon, -7);
+  // Compared on the days that have both, so a day missing from Toast doesn't skew it.
+  const matched = (m) => ids.flatMap((id) => days7(m).filter((d) => act.has(key(id, d)) && fcDay(id, d) !== null).map((d) => [id, d]));
+  const lastPairs = matched(lastMon);
+  const lastActual = sum(ids.map((id) => actualWeek(id, lastMon)));
+  const lastForecast = lastPairs.length ? sum(lastPairs.map(([id, d]) => fcDay(id, d))) : null;
+  const lastActualSame = lastPairs.length ? sum(lastPairs.map(([id, d]) => act.get(key(id, d)))) : null;
   const tiles = [
-    forecastKpi('This week (Monday–Sunday)', (thisBooked ?? 0) + (thisRest ?? 0), null, null, `${fmt.money(thisBooked)} booked + ${fmt.money(thisRest)} forecast`),
+    lastActual !== null && forecastKpi(`Last week (${fmtDate(lastMon)} – ${fmtDate(addDays(lastMon, 6))})`, lastActual,
+      lastForecast ? change(lastActualSame, lastForecast) : null,
+      lastForecast ? `vs forecast (${fmt.money(lastForecast)})${lastPairs.length < ids.length * 7 ? `, ${lastPairs.length} store-days with both` : ''}` : null,
+      lastForecast ? null : 'No forecast was loaded for that week'),
+    forecastKpi('This week (Monday–Sunday)', (thisBooked ?? 0) + (thisRest ?? 0), null, null, `${fmt.money(thisBooked ?? 0)} booked + ${fmt.money(thisRest ?? 0)} forecast`),
     comingTotal !== null && forecastKpi(`Coming week (from Mon ${fmtDate(comingMon)})`, comingTotal, comingChange,
       `vs same week last year${comingSame.length < ids.length ? ', same stores' : ''}${comingLyTotal ? ` (${fmt.money(comingLyTotal)})` : ''}`),
   ];
@@ -1678,13 +1690,14 @@ export async function forecast(ctx) {
   };
 
   // ---- Forecast vs actual for weeks that have closed since the forecast was made
-  const made = run.made || data.daily[0].business_date;
-  const trackFrom = toDate(made).getUTCDay() === 1 ? made : addDays(mondayOf(made), 7);
+  const firstFc = data.daily[0].business_date;
+  const trackFrom = toDate(firstFc).getUTCDay() === 1 ? firstFc : addDays(mondayOf(firstFc), 7);
   const trackRows = [];
   for (let m = trackFrom; m < thisMon && addDays(m, 6) <= lastDate; m = addDays(m, 7)) {
-    const f = sum(ids.map((id) => forecastWeek(id, m)));
-    const a = sum(ids.map((id) => actualWeek(id, m)));
-    if (a === null) continue;
+    const pairs = matched(m);
+    if (!pairs.length) continue;
+    const f = sum(pairs.map(([id, d]) => fcDay(id, d)));
+    const a = sum(pairs.map(([id, d]) => act.get(key(id, d))));
     trackRows.push({ week: m, forecast: f, actual: a, diff: change(a, f) });
   }
   const trackTable = dataTable({
@@ -1777,7 +1790,7 @@ export async function forecast(ctx) {
     h('div', { class: 'grid kpis' }, tiles.filter(Boolean)),
     card('Week by day and store', weekSub, weekSelect, weekTable),
     card('Weekly net sales', `Actual and forecast, Monday–Sunday weeks, to ${fmtDateLong(lastDate)}${showBand ? ' · the shaded band is the range sales should land in 8 weeks out of 10' : ''}`, null, chartEl),
-    card('Forecast vs actual', 'Closed weeks since the forecast was made', trackRows.length ? csvButton(() => trackTable) : null,
+    card('Forecast vs actual', 'Closed weeks, each against the forecast loaded at its start', trackRows.length ? csvButton(() => trackTable) : null,
       trackRows.length ? trackTable.el : h('div', { class: 'muted small' }, `The first week to compare closes Sunday, ${fmtDateLong(addDays(trackFrom, 6))}.`)),
     h('div', { class: 'grid two' },
       card('Tourism by store', 'Extra sales when Los Angeles, Phoenix and San Diego schools are on break, beyond the normal seasonal curve. "Summer vs off-season" compares an average day from June 15 to August 15 with an average day in January, February, October and November; the weekday columns compare an average Monday–Thursday day with an average Friday–Sunday day.', csvButton(() => tourism), tourism.el),

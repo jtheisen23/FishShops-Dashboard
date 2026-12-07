@@ -58,4 +58,5 @@ RUN_DATE=2026-12-07 python3 export_sql.py --assets assets --through auto --made 
 npx wrangler d1 execute fishshops --remote --file forecast/out/forecast.sql
 ```
 
-The SQL replaces the three forecast tables in one go; nothing else in D1 is touched.
+The SQL replaces forecast rows from the run's first date onward and the meta row; earlier
+forecast rows stay, so past weeks can be compared with actual sales. Nothing else in D1 is touched.
