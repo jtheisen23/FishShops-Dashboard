@@ -21,6 +21,22 @@ function lastLoginCell(u) {
     u.lastSeen ? h('div', { class: 'muted small' }, `active ${ago(u.lastSeen)}`) : null);
 }
 
+// Result of the last Cloudflare Access sign-in list update, shown after the page redraws.
+let lastSync = null;
+
+function syncNotice(r) {
+  if (!r || r.status === 'off') return null;
+  if (r.status === 'error') {
+    return h('div', { class: 'notice error-notice' }, h('b', {}, 'Sign-in list not updated. '),
+      `Cloudflare Access refused the change (${r.message}). People you added may not get a sign-in code until this is fixed.`);
+  }
+  const parts = [];
+  if (r.added?.length) parts.push(`added ${r.added.join(', ')}`);
+  if (r.removed?.length) parts.push(`removed ${r.removed.join(', ')}`);
+  return h('div', { class: 'notice' }, h('b', {}, 'Sign-in list updated. '),
+    `${r.count} people can request a sign-in code${parts.length ? `; ${parts.join('; ')}` : ''}.`);
+}
+
 const SECTION_LABELS = { sales: 'Sales', discounts: 'Discounts & comps', labor: 'Labor', items: 'Menu items', sevenshifts: '7shifts' };
 
 export async function adminView(ctx) {
@@ -28,7 +44,21 @@ export async function adminView(ctx) {
   const locName = new Map(data.locations.map((l) => [l.id, l.name]));
   const formHolder = h('div');
 
-  const refresh = async () => ctx.rerender();
+  const refresh = async (res) => {
+    lastSync = res?.access || null;
+    ctx.rerender();
+  };
+  const notice = syncNotice(lastSync);
+  lastSync = null;
+  const syncNow = async (e) => {
+    e.target.disabled = true;
+    try {
+      lastSync = (await ctx.post('/api/admin/access-sync', {})).access;
+    } catch (ex) {
+      lastSync = { status: 'error', message: ex.message };
+    }
+    ctx.rerender();
+  };
 
   const edit = (u) => {
     formHolder.replaceChildren(userForm(ctx, data, u, refresh, () => formHolder.replaceChildren()));
@@ -51,9 +81,13 @@ export async function adminView(ctx) {
   const audit = await ctx.api('/api/admin/audit', null, { noQuery: true });
 
   return h('div', { class: 'stack' },
-    data.bootstrapAdmins.length
-      ? h('div', { class: 'notice' }, `Always-admin (BOOTSTRAP_ADMINS): ${data.bootstrapAdmins.join(', ')}. People must also be allowed by your Cloudflare Access policy to reach the sign-in page.`)
-      : null,
+    notice,
+    h('div', { class: 'notice' },
+      data.bootstrapAdmins.length ? `Always-admin (BOOTSTRAP_ADMINS): ${data.bootstrapAdmins.join(', ')}. ` : '',
+      data.accessSync
+        ? ['Adding, disabling or removing a user here also updates who Cloudflare sends sign-in codes to. ',
+          h('button', { class: 'btn', type: 'button', onclick: syncNow }, 'Update sign-in list now')]
+        : 'People must also be on the dashboard\u2019s Cloudflare Access policy, or they won\u2019t be sent a sign-in code.'),
     h('section', { class: 'card' },
       h('div', { class: 'card-head' },
         h('div', {}, h('h2', {}, 'Users & permissions'), h('div', { class: 'sub' }, 'Admins see everything and can manage users. Viewers see only the locations and sections ticked here.')),
@@ -103,7 +137,7 @@ function userForm(ctx, data, u, onSaved, onCancel) {
     e.preventDefault();
     err.textContent = '';
     try {
-      await ctx.post('/api/admin/users', {
+      const res = await ctx.post('/api/admin/users', {
         email: email.value,
         name: name.value,
         role: role.value,
@@ -112,7 +146,7 @@ function userForm(ctx, data, u, onSaved, onCancel) {
         locations: locBoxes.filter((l) => l.box.checked).map((l) => l.id),
         sections: Object.fromEntries(secBoxes.map((s) => [s.k, s.box.checked])),
       });
-      onSaved();
+      onSaved(res);
     } catch (ex) {
       err.textContent = ex.message;
     }
@@ -120,8 +154,7 @@ function userForm(ctx, data, u, onSaved, onCancel) {
   const remove = async () => {
     if (!confirm(`Remove ${u.email}? They will lose access immediately.`)) return;
     try {
-      await ctx.del(`/api/admin/users?email=${encodeURIComponent(u.email)}`);
-      onSaved();
+      onSaved(await ctx.del(`/api/admin/users?email=${encodeURIComponent(u.email)}`));
     } catch (ex) {
       err.textContent = ex.message;
     }
