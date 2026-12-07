@@ -31,7 +31,7 @@ ACCESS_AUD = "c7af2fadd00243e523044e082dca3a453a0bc9fb4ded6da1b5c03a1e42abc638"
 
 # Starts the Toast sync on GitHub Actions (worker/src/scheduler.js). Times are UTC.
 [triggers]
-crons = ["17 * * * *", "40 11 * * *", "25 15 * * 1"]
+crons = ["17 * * * *", "40 11 * * *", "25 15 * * MON"]
 
 [observability]
 enabled = true

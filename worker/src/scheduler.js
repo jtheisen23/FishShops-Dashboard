@@ -6,7 +6,7 @@
 export const HOURLY_CRON = '17 * * * *';
 export const NIGHTLY_CRON = '40 11 * * *';
 // Mondays ~7:25am PST / 8:25am PDT, after the nightly re-sync has closed Sunday.
-export const FORECAST_CRON = '25 15 * * 1';
+export const FORECAST_CRON = '25 15 * * MON'; // Cloudflare numbers weekdays from 1 = Sunday: name the day
 
 const hourFormat = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', hourCycle: 'h23' });
 
