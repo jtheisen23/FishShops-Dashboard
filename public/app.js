@@ -93,7 +93,12 @@ function resolvedPeriods() {
   const current = state.preset === 'custom' ? { start: state.start, end: state.end } : presetRange(state.preset);
   let compare = null;
   if (state.cmp === 'custom') compare = state.cstart && state.cend ? { start: state.cstart, end: state.cend } : null;
-  else if (state.cmp !== 'none') compare = compareRange(state.cmp, current);
+  else if (state.cmp !== 'none') {
+    // A period still in progress is compared over the days it has had so far.
+    const today = localToday();
+    const upTo = state.preset !== 'custom' && current && current.end > today && current.start <= today ? { ...current, end: today } : current;
+    compare = compareRange(state.cmp, upTo);
+  }
   return { current, compare };
 }
 

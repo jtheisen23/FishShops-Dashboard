@@ -142,6 +142,7 @@ export const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 export const PRESETS = [
   ['today', 'Today (so far)'],
   ['yesterday', 'Yesterday'],
+  ['thisperiod', 'This Period (Mon–Sun)'],
   ['last7', 'Last 7 days'],
   ['wtd', 'Week to date'],
   ['lastweek', 'Last week'],
@@ -184,6 +185,7 @@ export function presetRange(preset, today = localToday()) {
     case 'last30': return { start: addDays(y, -29), end: y };
     case 'last90': return { start: addDays(y, -89), end: y };
     case 'last365': return { start: addDays(y, -364), end: y };
+    case 'thisperiod': { const s = addDays(today, -dow); return { start: s, end: addDays(s, 6) }; }
     case 'wtd': return toDate_(addDays(today, -dow));
     case 'lastweek': { const s = addDays(today, -dow - 7); return { start: s, end: addDays(s, 6) }; }
     case 'last8w': { const s = addDays(today, -dow - 56); return { start: s, end: addDays(s, 55) }; }
