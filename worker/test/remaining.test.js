@@ -13,6 +13,14 @@ test('the rest of the day after the last read from Toast, in Pacific time', () =
   close(remainingShare(shares, '2026-12-08T03:00:00Z'), 0);    // 7:00pm: the day is done
 });
 
+test('a read before opening leaves the whole day; a read after midnight is late night', () => {
+  close(remainingShare(shares, '2026-12-07T12:18:00Z', '2026-12-07'), 1);   // 4:18am the same morning
+  close(remainingShare(shares, '2026-12-07T17:00:00Z', '2026-12-07'), 1);   // 9:00am
+  close(remainingShare(shares, '2026-12-07T21:00:00Z', '2026-12-07'), 0.5); // 1:00pm
+  close(remainingShare({ ...shares, 0: 0 }, '2026-12-08T09:00:00Z', '2026-12-07'), 0); // 1:00am the next night
+  close(remainingShare(shares, '2026-12-06T21:00:00Z', '2026-12-07'), 1);   // last read was yesterday
+});
+
 test('no read today means the whole day is ahead; no history gives no shape', () => {
   assert.equal(remainingShare(shares, null), 1);
   assert.equal(remainingShare({}, '2026-12-07T19:30:00Z'), null);

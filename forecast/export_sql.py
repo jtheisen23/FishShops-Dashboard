@@ -45,7 +45,11 @@ meta = {
 }
 
 migration = open(os.path.join(os.path.dirname(__file__), "..", "db", "migrations", "0009_forecast.sql")).read()
-out = [migration, "DELETE FROM forecast_daily;", "DELETE FROM forecast_weekly;", "DELETE FROM forecast_meta;"]
+# Replace this run's dates only: earlier rows stay, so each past week keeps the
+# forecast made at its start and can be compared with what Toast recorded.
+first = min(r["date"] for r in daily)
+out = [migration, f"DELETE FROM forecast_daily WHERE business_date >= {q(first)};",
+       f"DELETE FROM forecast_weekly WHERE week_of >= {q(first)};", "DELETE FROM forecast_meta;"]
 for i in range(0, len(daily), 200):
     out.append("INSERT INTO forecast_daily (location_id, business_date, forecast, lo80, hi80, drivers) VALUES\n" + ",\n".join(
         f"({q(r['locationId'])}, {q(r['date'])}, {q(r['forecast'])}, {q(r['lo80'])}, {q(r['hi80'])}, {q(r['drivers'] or None)})" for r in daily[i:i + 200]) + ";")
