@@ -36,6 +36,13 @@ export function disposeCharts() {
   registry.clear();
 }
 
+/** Dispose one chart, such as before drawing another in its place. */
+export function disposeChart(inst) {
+  if (!inst) return;
+  for (const e of registry) if (e.inst === inst) registry.delete(e);
+  inst.dispose();
+}
+
 export function rethemeCharts() {
   for (const e of registry) e.apply();
 }

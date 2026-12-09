@@ -42,6 +42,8 @@ meta = {
     "drivers": rows("drivers"),
     "tourism": rows("tourism"),
     "windows": rows("tourism_windows"),
+    # Named holidays, for the hourly shapes (a run from before this file existed has none).
+    "holidays": rows("holidays") if os.path.exists(os.path.join(a.assets, "holidays.json")) else [],
 }
 
 migration = open(os.path.join(os.path.dirname(__file__), "..", "db", "migrations", "0009_forecast.sql")).read()

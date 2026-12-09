@@ -4,7 +4,7 @@
 import { authenticate, HttpError } from './auth.js';
 import * as api from './api.js';
 import * as admin from './admin.js';
-import { forecast } from './forecast.js';
+import { forecast, forecastHours } from './forecast.js';
 import { dispatchSync, NIGHTLY_CRON } from './scheduler.js';
 import { syncAccess } from './accesssync.js';
 
@@ -45,6 +45,8 @@ async function route(request, env, ctx) {
         return json(await api.items(env, url, user));
       case '/api/forecast':
         return json(await forecast(env, url, user));
+      case '/api/forecast/hours':
+        return json(await forecastHours(env, url, user));
       case '/api/sevenshifts':
         return json(await api.sevenShifts(env, url, user));
       case '/api/logbook':

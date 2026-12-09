@@ -26,6 +26,16 @@ runs the backtests, fits on all history and writes the JSON files in `assets/`. 
 
 Price changes, catering and other new programs are not in the model.
 
+## Hour by hour
+
+The tab's *Hour by hour* card isn't a second model: the Worker (`worker/src/forecast.js`, `/api/forecast/hours`)
+spreads each store's day forecast over its hours the way the same weekday went around the same date a year
+earlier (7 of that weekday, the odd one out each way trimmed). Evenings move with daylight, so this beats the
+last few weeks: backtested over 2026, about 2% of a day's sales landed in the wrong hour, against 5–7% with the
+last 8 weeks' shape. A holiday follows the same holiday a year earlier, from the calendar this run loads
+(`holidays` in `forecast_meta`); a store with no sales a year earlier uses its last 8 weeks, shifted by how the
+other stores' hours moved over the same stretch a year before. Today's rest-of-day figure uses the same shape.
+
 ## Refreshing the forecast
 
 **Automatic, weekly.** `.github/workflows/forecast-refresh.yml` runs every Monday morning, started by the
@@ -58,5 +68,6 @@ RUN_DATE=2026-12-07 python3 export_sql.py --assets assets --through auto --made 
 npx wrangler d1 execute fishshops --remote --file forecast/out/forecast.sql
 ```
 
-The SQL replaces forecast rows from the run's first date onward and the meta row; earlier
+The SQL replaces forecast rows from the run's first date onward and the meta rows (run, accuracy, drivers,
+tourism, school breaks, holidays); earlier
 forecast rows stay, so past weeks can be compared with actual sales. Nothing else in D1 is touched.
