@@ -7,7 +7,8 @@ the same station as inputs.py. NCEI runs a few days behind, so the days it
 doesn't have yet, and the next 7 days, come from Open-Meteo (same location).
 Rain in inches; hot = daily high >= 80F. Public data, no keys.
 """
-import json, sys, urllib.request, urllib.parse
+import json, sys, urllib.request, urllib.parse, datetime as dt
+from zoneinfo import ZoneInfo
 import pandas as pd
 import inputs, run_dates as R
 
@@ -39,11 +40,15 @@ except LookupError:
 except Exception as e:
     print(f"NCEI unavailable ({type(e).__name__}); using Open-Meteo for observed days", file=sys.stderr)
 
-past = max(1, (R.RUN - start).days + 1)
+# Open-Meteo counts past_days and forecast_days from its own today (San Diego), not the
+# run date: count from there, so a run as of an earlier date still gets its first days.
+today = pd.Timestamp(dt.datetime.now(ZoneInfo("America/Los_Angeles")).date())
+past = max(1, (today - start).days + 1)
 if past > 92:
     sys.exit(f"inputs.py weather ends {inputs.WEATHER_OBS_END.date()}; Open-Meteo only fills 92 days back. Extend RAIN/HOT in inputs.py.")
+ahead = min(16, max(1, (fc_end - today).days + 1))
 q = urllib.parse.urlencode(dict(latitude=LAT, longitude=LON, daily="precipitation_sum,temperature_2m_max", temperature_unit="fahrenheit",
-                                precipitation_unit="inch", timezone="America/Los_Angeles", past_days=past, forecast_days=7))
+                                precipitation_unit="inch", timezone="America/Los_Angeles", past_days=past, forecast_days=ahead))
 om = get(f"https://api.open-meteo.com/v1/forecast?{q}")["daily"]
 for d, p, t in zip(om["time"], om["precipitation_sum"], om["temperature_2m_max"]):
     if d < start.strftime("%Y-%m-%d") or d > fc_end.strftime("%Y-%m-%d") or d in days or p is None or t is None:
