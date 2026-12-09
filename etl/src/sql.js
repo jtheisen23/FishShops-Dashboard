@@ -45,6 +45,25 @@ const MIX_COLUMNS = [
   'discounts', 'net_sales',
 ];
 
+const HOURLY_COLUMNS = ['location_id', 'business_date', 'hour', 'orders', 'guests', 'net_sales', 'orders_h1', 'net_sales_h1'];
+
+/**
+ * Rewrites one location-day's hourly sales, half-hours included, and leaves
+ * every other table alone: one upserted D1 row per hour, plus deleting any
+ * hour no longer there. For re-pulling history after half-hours were added.
+ */
+export function hourlyStatements(locationId, date, sales) {
+  const where = `location_id=${lit(locationId)} AND business_date=${lit(date)}`;
+  const hours = sales.hourly.map((r) => Number(r.hour));
+  const key = { location_id: locationId, business_date: date };
+  const update = HOURLY_COLUMNS.filter((c) => !['location_id', 'business_date', 'hour'].includes(c)).map((c) => `${c}=excluded.${c}`).join(', ');
+  return [
+    `DELETE FROM hourly_sales WHERE ${where}${hours.length ? ` AND hour NOT IN (${hours.join(',')})` : ''};`,
+    ...insert('hourly_sales', sales.hourly.map((r) => ({ ...key, ...r })), HOURLY_COLUMNS)
+      .map((sql) => sql.replace(/;$/, ` ON CONFLICT(location_id, business_date, hour) DO UPDATE SET ${update};`)),
+  ];
+}
+
 /**
  * Replaces one sales_mix dimension (e.g. 'revenue_center') for a location-day
  * and leaves every other table alone: a cheap re-pull after a mapping fix.
@@ -76,9 +95,7 @@ export function dayStatements(locationId, date, sales, labor, meta = {}) {
         'location_id', 'business_date', 'orders', 'checks', 'guests', 'gross_sales', 'discounts',
         'net_sales', 'voids', 'void_count', 'service_charges', 'tax', 'tips',
       ]),
-      ...insert('hourly_sales', sales.hourly.map((r) => ({ ...key, ...r })), [
-        'location_id', 'business_date', 'hour', 'orders', 'guests', 'net_sales',
-      ]),
+      ...insert('hourly_sales', sales.hourly.map((r) => ({ ...key, ...r })), HOURLY_COLUMNS),
       ...insert('sales_mix', sales.mix.map((r) => ({ ...key, ...r })), MIX_COLUMNS),
       ...insert('item_sales', sales.items.map((r) => ({ ...key, ...r })), [
         'location_id', 'business_date', 'item_name', 'sales_category', 'quantity', 'gross_sales', 'net_sales',

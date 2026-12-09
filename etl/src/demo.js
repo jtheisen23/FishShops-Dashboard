@@ -74,6 +74,9 @@ const round2 = (v) => Math.round(v * 100) / 100;
 
 const DOW = [0.95, 0.78, 0.82, 0.88, 0.98, 1.28, 1.31]; // Sun..Sat
 const HOURS = { 11: 0.07, 12: 0.12, 13: 0.11, 14: 0.07, 15: 0.06, 16: 0.08, 17: 0.13, 18: 0.14, 19: 0.11, 20: 0.07, 21: 0.04 };
+// Share of each hour in its first half (:00-:29): rushes build into lunch and
+// dinner and tail off at close.
+const FIRST_HALF = { 11: 0.38, 12: 0.52, 13: 0.55, 14: 0.53, 15: 0.48, 16: 0.42, 17: 0.46, 18: 0.52, 19: 0.54, 20: 0.56, 21: 0.66 };
 
 function seasonal(date) {
   const d = parseDate(date);
@@ -130,12 +133,11 @@ function day(loc, date) {
     ...mixFrom('sales_category', Object.entries(catShare)),
   ];
 
-  const hourly = Object.entries(HOURS).map(([h, share]) => ({
-    hour: Number(h),
-    orders: Math.round(orders * share),
-    guests: Math.round(guests * share),
-    net_sales: round2(net * share * jitter(0.1)),
-  }));
+  const hourly = Object.entries(HOURS).map(([h, share]) => {
+    const r = { hour: Number(h), orders: Math.round(orders * share), guests: Math.round(guests * share), net_sales: round2(net * share * jitter(0.1)) };
+    const half = Math.min(0.9, FIRST_HALF[h] * jitter(0.08));
+    return { ...r, orders_h1: Math.round(r.orders * half), net_sales_h1: round2(r.net_sales * half) };
+  });
 
   const laborCostTarget = net * 0.27 * jitter(0.08);
   const avgWage = JOBS.reduce((a, [, share, wage]) => a + share * wage, 0);

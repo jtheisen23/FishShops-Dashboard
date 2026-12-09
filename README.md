@@ -7,7 +7,7 @@ lets you compare locations and time periods, and controls who can see what. Data
 | Tab | What you get |
 |---|---|
 | **Overview** | KPIs (net sales, orders, avg check, guests, discounts, labor $, labor %, sales per labor hour), each with change vs. the comparison period. Trend chart by day/week/month (total vs. comparison, or one line per location), plus a location summary table |
-| **Forecasting** | The coming Monday–Sunday week by day and store (with an 80% range, last year's same week and what's driving each day), any day of it hour by hour (today: booked hours, then forecast), this week and the fiscal year booked plus forecast, weekly actual vs forecast, and how past forecasts did. See [`forecast/`](forecast/README.md) |
+| **Forecasting** | The coming Monday–Sunday week by day and store (with an 80% range, last year's same week and what's driving each day), any day of it by the half-hour (today: booked half-hours, then forecast), this week and the fiscal year booked plus forecast, weekly actual vs forecast, and how past forecasts did. See [`forecast/`](forecast/README.md) |
 | **Compare locations** | Full scorecard (net/day, avg check, per guest, discount %, voids, labor %, SPLH, OT), location-vs-location bars for any metric, average day by weekday, and average sales by hour |
 | **Sales mix** | Sales category, dining option (dine in / take out / online / 3rd party) and revenue center, with share of sales by location and change vs. the comparison period |
 | **Discounts & comps** | Totals, % of gross, top discounts vs. comparison, discount % by location and over time, a discount × location table, and **comps by approving manager** |
@@ -124,7 +124,10 @@ also re-syncs the last 7 days, so late edits and tip adjustments are picked up. 
 loaded by `.github/workflows/toast-backfill.yml`. Every night it works backwards from the
 earliest loaded day toward its `from` date (default 2025-01-01), and stops after 60,000 D1 rows
 written so it stays under the free plan's 100k/day. Once history is complete it does nothing. To
-go further back, run *Actions → Toast history backfill → Run workflow* with an earlier date. For a
+go further back, run *Actions → Toast history backfill → Run workflow* with an earlier date. A
+second step re-pulls the last 14 months of hourly sales with their half-hours (recorded since
+migration `0011`, for the forecast's half-hour card), 8,000 D1 rows a night until it's done
+(`node etl/src/index.js --backfill --half-hours-only`); raise *half_hour_max_rows* on a paid plan. For a
 one-off date range, use *Toast sync → Run workflow* with a start and end date. Tick
 *revenue_centers_only* to rewrite only the revenue center numbers for that range: a few dozen D1
 rows per location-day instead of several hundred, for re-pulling history after a change to how
