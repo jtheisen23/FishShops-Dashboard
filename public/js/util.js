@@ -436,19 +436,33 @@ export function syncCut(syncedAt, date) {
   return (nextDay ? (hh % 24) + 24 : hh % 24) + mm / 60;
 }
 
-/** Part of an hour's sales still to come after `cut` (from syncCut): 1 not started, 0 over. */
-export const restOfHour = (hour, cut) => Math.min(1, Math.max(0, lateHour(hour) + 1 - cut));
+/**
+ * Part of a slot's sales still to come after `cut` (from syncCut): 1 not
+ * started, 0 over. A slot is keyed by its start in hours (11, or 11.5 for
+ * 11:30) and lasts `hours` (1, or 0.5 for half-hours).
+ */
+export const restOfSlot = (start, cut, hours = 1) => Math.min(1, Math.max(0, (lateHour(start) + hours - cut) / hours));
 
 /**
  * Share of a day's sales still to come after `syncedAt` (when Toast was last
- * read), from the store's usual share of sales by hour (see syncCut).
+ * read), from the store's usual share of sales by slot (see restOfSlot and
+ * syncCut).
  */
-export function remainingShare(shares, syncedAt, date) {
+export function remainingShare(shares, syncedAt, date, slotHours = 1) {
   const entries = Object.entries(shares || {});
   if (!entries.length) return null;
   const cut = syncCut(syncedAt, date);
   if (cut === -Infinity) return 1;
   let rest = 0;
-  for (const [h, share] of entries) rest += share * restOfHour(h, cut);
+  for (const [start, share] of entries) rest += share * restOfSlot(start, cut, slotHours);
   return Math.min(1, Math.max(0, rest));
+}
+
+/** A clock time from hours after midnight: 11.5 -> "11:30a", 12 -> "12:00p" (or "12p" with `short`). */
+export function clockLabel(hours, short = false) {
+  const h24 = Math.floor(hours) % 24;
+  const min = Math.round((hours - Math.floor(hours)) * 60);
+  const h12 = h24 % 12 || 12;
+  const ap = h24 < 12 ? 'a' : 'p';
+  return short && !min ? `${h12}${ap}` : `${h12}:${String(min).padStart(2, '0')}${ap}`;
 }

@@ -39,16 +39,22 @@ export function fromToastDate(v) {
   return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
 }
 
-const hourFormatters = new Map();
-/** Hour of day (0-23) of an ISO timestamp in the given time zone. */
-export function hourIn(iso, timeZone) {
+const clockFormatters = new Map();
+/** Hour of day (0-23) and minute of an ISO timestamp in the given time zone, or null. */
+export function clockIn(iso, timeZone) {
   if (!iso) return null;
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return null;
-  let f = hourFormatters.get(timeZone);
+  let f = clockFormatters.get(timeZone);
   if (!f) {
-    f = new Intl.DateTimeFormat('en-US', { timeZone, hour: 'numeric', hourCycle: 'h23' });
-    hourFormatters.set(timeZone, f);
+    f = new Intl.DateTimeFormat('en-US', { timeZone, hour: 'numeric', minute: 'numeric', hourCycle: 'h23' });
+    clockFormatters.set(timeZone, f);
   }
-  return Number(f.format(d)) % 24;
+  const parts = Object.fromEntries(f.formatToParts(d).map((p) => [p.type, p.value]));
+  return { hour: Number(parts.hour) % 24, minute: Number(parts.minute) };
+}
+
+/** Hour of day (0-23) of an ISO timestamp in the given time zone. */
+export function hourIn(iso, timeZone) {
+  return clockIn(iso, timeZone)?.hour ?? null;
 }

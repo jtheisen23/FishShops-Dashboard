@@ -6,7 +6,7 @@ import { barChart, disposeChart, lineChart } from './charts.js';
 import { logFileHref, shareMenu } from './logshare.js';
 import {
   addDays, bucketLabel, bucketize, bucketsFor, change, dataTable, daysBetween, deltaNode, div, eachDate, fmt, fmtDate, fmtDateLong, fmtRange,
-  fmtStamp, fmtWeekday, h, ICON_DOWN, ICON_UP, lateHour, localToday, parseStamp, remainingShare, restOfHour, sumBy, svgIcon, syncCut, toDate,
+  clockLabel, fmtStamp, fmtWeekday, h, ICON_DOWN, ICON_UP, lateHour, localToday, parseStamp, remainingShare, restOfSlot, sumBy, svgIcon, syncCut, toDate,
   totals, WEEKDAYS,
 } from './util.js';
 
@@ -1516,14 +1516,18 @@ function forecastKpi(label, value, deltaValue, deltaText, sub) {
     sub ? h('div', { class: 'delta' }, h('span', {}, sub)) : null);
 }
 
-const hourSpan = (hr) => `${hourLabel(hr)}–${hourLabel((hr + 1) % 24)}`;
+/** A slot's label: 11 -> "11a–12p" by the hour; 11.5 -> "11:30a–12:00p" by the half-hour. */
+const slotSpan = (start, hours) => (hours === 1
+  ? `${hourLabel(start)}–${hourLabel((start + 1) % 24)}`
+  : `${clockLabel(start)}–${clockLabel((start + hours) % 24)}`);
 const storeList = (names) => (names.length < 3 ? names.join(' and ') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`);
 
 /**
- * Hour by hour: one day of the picked week, each store's day forecast spread
- * over its hours by the shapes /api/forecast/hours returns, with the sales
- * Toast has recorded by hour so far. Today matches the week table: booked
- * hours, the current hour so far plus the rest of its forecast, then forecast.
+ * Through the day: one day of the picked week, each store's day forecast
+ * spread over its half-hours (hours, until Toast's history has half-hours) by
+ * the shapes /api/forecast/hours returns, with the sales Toast has recorded
+ * in each so far. Today matches the week table: booked slots, the current
+ * slot so far plus the rest of its forecast, then forecast.
  */
 function hourByHour(ctx, { ids, week, today, fcDay, closedOn, syncedAt }) {
   const days = eachDate(week, addDays(week, 6));
@@ -1535,7 +1539,8 @@ function hourByHour(ctx, { ids, week, today, fcDay, closedOn, syncedAt }) {
   const select = h('select', { 'aria-label': 'Day', onchange: (e) => show(e.target.value) },
     days.map((d) => h('option', { value: d, selected: d === forecastState.day },
       `${fmtWeekday(d)} ${fmtDate(d)}${d === today ? ' (today)' : ''}${closedOn(d) ? ' · closed' : ''}`)));
-  const el = card('Hour by hour', sub, [select, csvButton(() => ref.table || { exportCsv: () => {} })], body);
+  const title = h('span', {}, 'Hour by hour');
+  const el = card(title, sub, [select, csvButton(() => ref.table || { exportCsv: () => {} })], body);
 
   function show(d) {
     forecastState.day = d;
@@ -1553,44 +1558,49 @@ function hourByHour(ctx, { ids, week, today, fcDay, closedOn, syncedAt }) {
     ref.table = null;
     const info = data.days?.[d] || { stores: {} };
     const intro = `${fmtWeekday(d)} ${fmtDateLong(d)}`;
+    const len = data.slotMinutes === 30 ? 0.5 : 1; // slot length in hours
+    const halves = len === 0.5;
+    title.textContent = halves ? 'By the half-hour' : 'Hour by hour';
     if (closedOn(d)) {
       sub.replaceChildren(intro);
       body.replaceChildren(h('div', { class: 'muted small' }, 'Closed.'));
       return;
     }
 
-    // Toast's hourly sales for the day, per store.
+    // Toast's sales for the day by slot, per store.
     const actual = Object.fromEntries(ids.map((id) => [id, {}]));
     for (const r of data.actual || []) {
-      if (r.business_date === d && actual[r.location_id]) actual[r.location_id][r.hour] = (actual[r.location_id][r.hour] || 0) + r.net_sales;
+      if (r.business_date === d && actual[r.location_id]) actual[r.location_id][r.slot] = (actual[r.location_id][r.slot] || 0) + r.net_sales;
     }
     const hasActual = (id) => d <= today && Object.keys(actual[id]).length > 0;
     // How much of the day is booked: a past day with sales all of it, today up to the last read from Toast.
     const cut = Object.fromEntries(ids.map((id) => [id,
       d < today ? (hasActual(id) ? Infinity : -Infinity) : d === today ? syncCut(syncedAt?.[id], today) : -Infinity]));
     const shapeOf = (id) => info.stores?.[id]?.shape || null;
-    const hours = [...new Set(ids.flatMap((id) => [...Object.keys(shapeOf(id) || {}), ...Object.keys(actual[id])]))]
+    // A booked slot with no sales (an empty half-hour) only shows inside the forecast's hours.
+    const slots = [...new Set(ids.flatMap((id) => [...Object.keys(shapeOf(id) || {}),
+      ...Object.keys(actual[id]).filter((k) => actual[id][k] !== 0)]))]
       .map(Number).sort((a, b) => lateHour(a) - lateHour(b));
 
-    const cellFor = (id, hr) => {
+    const cellFor = (id, slot) => {
       const f = fcDay(id, d);
       const shape = shapeOf(id);
-      const fc = f !== null && shape ? f * (shape[hr] ?? 0) : null;
-      const rest = restOfHour(hr, cut[id]);
-      const a = actual[id][hr] ?? 0;
+      const fc = f !== null && shape ? f * (shape[slot] ?? 0) : null;
+      const rest = restOfSlot(slot, cut[id], len);
+      const a = actual[id][slot] ?? 0;
       if (rest === 0) return { value: a, kind: 'actual', fc };
       if (rest === 1 && !a) return { value: fc, kind: 'forecast', fc };
       return { value: a + (fc ?? 0) * rest, kind: 'partial', soFar: a, rest: (fc ?? 0) * rest, fc };
     };
     const total = (vals) => (vals.some((v) => v !== null && v !== undefined) ? vals.reduce((s, v) => s + (v ?? 0), 0) : null);
-    const rows = hours.map((hr) => {
-      const cells = Object.fromEntries(ids.map((id) => [id, cellFor(id, hr)]));
+    const rows = slots.map((slot) => {
+      const cells = Object.fromEntries(ids.map((id) => [id, cellFor(id, slot)]));
       const list = Object.values(cells);
       const done = list.every((c) => c.kind === 'actual');
       const fcTotal = total(list.map((c) => c.fc));
       const sum = total(list.map((c) => c.value));
       return {
-        hour: hr, label: hourSpan(hr), sort: lateHour(hr), cells, total: sum, fcTotal,
+        slot, label: slotSpan(slot, len), sort: lateHour(slot), cells, total: sum, fcTotal,
         kind: done ? 'actual' : list.some((c) => c.kind !== 'forecast') ? 'partial' : 'forecast',
         soFar: total(list.map((c) => (c.kind === 'forecast' ? null : c.kind === 'actual' ? c.value : c.soFar))),
         diff: done && fcTotal ? change(sum, fcTotal) : null,
@@ -1629,7 +1639,7 @@ function hourByHour(ctx, { ids, week, today, fcDay, closedOn, syncedAt }) {
     const money = (v) => (v === null || v === undefined ? null : Math.round(v));
     const table = dataTable({
       columns: [
-        { key: 'hour', label: 'Hour', text: true, value: (r) => r.sort, render: (r) => r.label, csv: (r) => r.label },
+        { key: 'slot', label: halves ? 'Half-hour' : 'Hour', text: true, value: (r) => r.sort, render: (r) => r.label, csv: (r) => r.label },
         ...ids.map((id) => ({ key: id, label: ctx.loc(id).name, value: (r) => r.cells[id]?.value ?? null, render: (r) => cellNode(r.cells[id]), csv: (r) => money(r.cells[id]?.value) })),
         ...(ids.length > 1 ? [{ key: 'total', label: 'Total', render: (r) => cellNode({ value: r.total, kind: r.kind, soFar: r.soFar }), csv: (r) => money(r.total) }] : []),
         ...(booked ? [
@@ -1639,9 +1649,9 @@ function hourByHour(ctx, { ids, week, today, fcDay, closedOn, syncedAt }) {
       ],
       rows,
       total: footer,
-      sortKey: 'hour',
+      sortKey: 'slot',
       sortDir: 'asc',
-      filename: `forecast-by-hour-${d}`,
+      filename: `forecast-by-${halves ? 'half-hour' : 'hour'}-${d}`,
     });
     ref.table = table;
 
@@ -1649,11 +1659,11 @@ function hourByHour(ctx, { ids, week, today, fcDay, closedOn, syncedAt }) {
     const names = (basis) => ids.filter((id) => info.stores?.[id]?.basis === basis).map((id) => ctx.loc(id).name);
     const recent = names('recent');
     const none = ids.filter((id) => !shapeOf(id) && fcDay(id, d) !== null).map((id) => ctx.loc(id).name);
-    const notes = [`each store's day forecast spread over its hours the way the same weeks went last year`];
+    const notes = [`each store's day forecast spread over its ${halves ? 'half-hours' : 'hours'} the way the same weeks went last year`];
     if (info.holiday) notes.push(`${info.holiday.name} follows last year's ${info.holiday.name} (${fmtWeekday(info.holiday.lastYear)} ${fmtDateLong(info.holiday.lastYear)})`);
     if (recent.length) notes.push(`${storeList(recent)} had no sales a year ago, so ${recent.length === 1 ? 'it follows its' : 'they follow their'} last 8 weeks, shifted for the season`);
     if (none.length) notes.push(`no hourly sales yet for ${storeList(none)}`);
-    if (booked) notes.push(d === today ? 'bold = booked in Toast; the current hour is sales so far + forecast for the rest of it' : 'bold = booked in Toast');
+    if (booked) notes.push(d === today ? `bold = booked in Toast; the current ${halves ? 'half-hour' : 'hour'} is sales so far + forecast for the rest of it` : 'bold = booked in Toast');
     sub.replaceChildren(`${intro} · ${notes.join(' · ')}`);
 
     const chartEl = chartBox(false);
@@ -1664,7 +1674,7 @@ function hourByHour(ctx, { ids, week, today, fcDay, closedOn, syncedAt }) {
     ].filter(Boolean);
     later(() => {
       if (!chartEl.isConnected) return;
-      ref.chart = barChart(chartEl, { categories: rows.map((r) => hourLabel(r.hour)), series, format: fmt.money, axisFormat: fmt.moneyShort });
+      ref.chart = barChart(chartEl, { categories: rows.map((r) => (halves ? clockLabel(r.slot, true) : hourLabel(r.slot))), series, format: fmt.money, axisFormat: fmt.moneyShort });
     });
   }
 
@@ -1700,7 +1710,7 @@ export async function forecast(ctx) {
   const restToday = (id) => {
     const f = fcDay(id, today);
     if (f === null) return null;
-    const share = remainingShare(todayInfo.hourShare?.[id], todayInfo.syncedAt?.[id], today);
+    const share = remainingShare(todayInfo.slotShare?.[id], todayInfo.syncedAt?.[id], today, todayInfo.slotMinutes === 30 ? 0.5 : 1);
     const soFar = act.get(key(id, today)) ?? 0;
     return share === null ? Math.max(0, f - soFar) : f * share;
   };
@@ -1746,6 +1756,7 @@ export async function forecast(ctx) {
   const partial = (id, d) => d === today && act.has(key(id, d));
   const closedOn = (d) => ids.every((id) => String(fc.get(key(id, d))?.drivers || '').split('; ').includes('Closed'));
   const hourly = hourByHour(ctx, { ids, week: W, today, fcDay, closedOn, syncedAt: todayInfo.syncedAt });
+  const byWhat = todayInfo.slotMinutes === 30 ? 'by the half-hour' : 'hour by hour';
   const dayRow = new Map();
   hourly.onShow((day) => dayRow.forEach((tr, d) => tr.classList.toggle('picked', d === day)));
 
@@ -1757,7 +1768,7 @@ export async function forecast(ctx) {
     const closed = tags.has('Closed');
     const tr = h('tr', {
       class: `pick-row${d === forecastState.day ? ' picked' : ''}`,
-      title: 'Show this day hour by hour',
+      title: `Show this day ${byWhat}`,
       onclick: () => { hourly.show(d); hourly.el.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); },
     },
       h('td', { class: 'text' }, `${fmtWeekday(d)} ${fmtDate(d)}`),
@@ -1783,7 +1794,7 @@ export async function forecast(ctx) {
   ];
   const weekTable = h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, headRow), h('tbody', {}, dayRows), h('tfoot', {}, footRows)));
   const fw = fiscalOf(W);
-  const weekSub = `${fmtDateLong(W)} – ${fmtDateLong(addDays(W, 6))} · fiscal ${fw.year}, period ${fw.period}, week ${fw.week}${W === thisMon ? ' · bold = booked in Toast; today = sales so far + forecast for the rest of the day' : ''} · pick a day to see it hour by hour`;
+  const weekSub = `${fmtDateLong(W)} – ${fmtDateLong(addDays(W, 6))} · fiscal ${fw.year}, period ${fw.period}, week ${fw.week}${W === thisMon ? ' · bold = booked in Toast; today = sales so far + forecast for the rest of the day' : ''} · pick a day to see it ${byWhat}`;
 
   // ---- KPI tiles
   const comingTotal = weeks.includes(comingMon) ? sum(ids.map((id) => forecastWeek(id, comingMon))) : null;
@@ -1970,7 +1981,7 @@ export async function forecast(ctx) {
     card('What moves daily sales', 'Effect on a day vs a normal day of the same weekday and season, learned from 2025–2026 Toast sales', [driverSeg, csvButton(() => driversRef.table)], driverHolder),
     h('div', { class: 'notice' },
       h('b', {}, 'How the forecast works. '),
-      'One model across the stores learns each store’s weekday pattern and the seasonal curve from Toast daily net sales, then adds holidays, Lent (especially Fridays), rain and heat (NOAA, San Diego airport), local events and school breaks in the main visitor markets. Days after the next week use normal weather for the month. Menu price changes and new programs aren’t included. Hour by hour, each day is spread over the hours the way the same weekday went around the same date last year (a holiday: the same holiday last year), because evenings move with daylight. ',
+      'One model across the stores learns each store’s weekday pattern and the seasonal curve from Toast daily net sales, then adds holidays, Lent (especially Fridays), rain and heat (NOAA, San Diego airport), local events and school breaks in the main visitor markets. Days after the next week use normal weather for the month. Menu price changes and new programs aren’t included. Through the day, each day is spread over its half-hours (hours, for days before Toast’s half-hours were recorded) the way the same weekday went around the same date last year (a holiday: the same holiday last year), because evenings move with daylight. ',
       run.made ? `Made ${fmtDateLong(run.made)}; ` : '',
       `forecast loaded through ${fmtDateLong(lastDate)}.`,
       run.note ? ` ${run.note}` : ''),

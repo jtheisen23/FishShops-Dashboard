@@ -8,6 +8,9 @@
 //   node etl/src/index.js --backfill --from 2025-01-01 --max-rows 60000  # nightly history load
 //   node etl/src/index.js --start 2026-02-01 --end 2026-10-10 --revenue-centers-only
 //                                   # rewrite only revenue center sales (after a mapping fix)
+//   node etl/src/index.js --backfill --half-hours-only --max-rows 8000
+//                                   # nightly: re-pull hourly sales with their half-hours,
+//                                   # back through the 14 months the forecast uses
 //
 // Environment: TOAST_CLIENT_ID, TOAST_CLIENT_SECRET, [TOAST_API_HOST],
 //   CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, D1_DATABASE_ID,
@@ -18,7 +21,7 @@ import { addDays, eachDate, parseDate, todayIn, toToastDate } from './dates.js';
 import { loadLocations } from './config.js';
 import { ToastClient } from './toast.js';
 import { aggregateLabor, aggregateOrders } from './transform.js';
-import { dayStatements, mixStatements, upsertLocationsSql } from './sql.js';
+import { dayStatements, hourlyStatements, mixStatements, upsertLocationsSql } from './sql.js';
 import { D1Sink, FileSink } from './sink.js';
 
 const { values: args } = parseArgs({
@@ -30,8 +33,9 @@ const { values: args } = parseArgs({
     out: { type: 'string' },
     'skip-labor': { type: 'boolean', default: false },
     'revenue-centers-only': { type: 'boolean', default: false },
+    'half-hours-only': { type: 'boolean', default: false },
     backfill: { type: 'boolean', default: false },
-    from: { type: 'string', default: '2025-01-01' },
+    from: { type: 'string' },
     'max-rows': { type: 'string', default: '60000' },
     config: { type: 'string', default: 'config/locations.json' },
   },
@@ -39,9 +43,14 @@ const { values: args } = parseArgs({
 
 const log = (...a) => console.error(new Date().toISOString(), ...a);
 
+// The forecast's hour-by-hour card looks back to the same weeks a year earlier
+// and the 8 weeks before them: half-hours are re-pulled that far by default.
+const HALF_HOUR_HISTORY_DAYS = 430;
+
 async function main() {
   // Backfill progress comes from sync_log, which a revenue-centers-only run doesn't update.
   if (args.backfill && args['revenue-centers-only']) throw new Error('--revenue-centers-only needs --start/--days, not --backfill');
+  if (args['half-hours-only'] && args['revenue-centers-only']) throw new Error('--half-hours-only and --revenue-centers-only rewrite different tables: pick one');
   let locations = loadLocations(args.config);
   if (args.locations) {
     const want = new Set(args.locations.split(',').map((s) => s.trim().toUpperCase()));
@@ -76,6 +85,11 @@ async function main() {
     if (args['revenue-centers-only']) {
       await sink.write(mixStatements(loc.id, date, sales, 'revenue_center'));
       log(`  ${loc.id} ${date}: ${orders.length} orders, revenue centers rewritten`);
+      return;
+    }
+    if (args['half-hours-only']) {
+      await sink.write(hourlyStatements(loc.id, date, sales));
+      log(`  ${loc.id} ${date}: ${orders.length} orders, hourly sales rewritten with half-hours`);
       return;
     }
     let entries = [];
@@ -125,28 +139,42 @@ async function main() {
  * Loads history backwards from each location's earliest synced day toward
  * --from, round-robin across locations so they fill in evenly, and stops once
  * --max-rows D1 rows have been written (the free plan allows 100k/day and the
- * regular syncs need some of that). Safe to run every night: when every
+ * regular syncs need most of that). Safe to run every night: when every
  * location has reached --from it does nothing.
+ *
+ * With --half-hours-only it re-pulls hourly sales with their half-hours
+ * instead: progress is the earliest day whose hours have them, and it goes
+ * back --from (default: the 14 months the forecast uses) or to the location's
+ * first day of sales, whichever is later.
  */
 async function backfill({ locations, toast, sink, syncDay }) {
-  if (!(sink instanceof D1Sink)) throw new Error('--backfill needs the D1 database (it reads progress from sync_log)');
-  const from = args.from;
+  if (!(sink instanceof D1Sink)) throw new Error('--backfill needs the D1 database (it reads its progress there)');
+  const halfHours = args['half-hours-only'];
+  const today = todayIn('America/Los_Angeles');
+  const from = args.from || (halfHours ? addDays(today, -HALF_HOUR_HISTORY_DAYS) : '2025-01-01');
   parseDate(from);
   const maxRows = Number(args['max-rows']);
   if (!(maxRows > 0)) throw new Error('--max-rows must be a positive number');
 
-  const rows = await sink.query('SELECT location_id, MIN(business_date) AS earliest FROM sync_log GROUP BY location_id');
+  const rows = halfHours
+    ? await sink.query(`SELECT location_id, MIN(CASE WHEN net_sales_h1 IS NOT NULL THEN business_date END) AS earliest,
+                               MIN(business_date) AS first_sales FROM hourly_sales GROUP BY location_id`)
+    : await sink.query('SELECT location_id, MIN(business_date) AS earliest FROM sync_log GROUP BY location_id');
   const earliest = new Map(rows.map((r) => [r.location_id, r.earliest]));
+  // Half-hours stop at the location's first day of sales (Oceanside opened in 2026).
+  const stopAt = new Map(rows.map((r) => [r.location_id, halfHours && r.first_sales > from ? r.first_sales : from]));
+  const what = halfHours ? 'half-hours' : 'synced';
   const queue = [];
   for (const loc of locations) {
     const first = earliest.get(loc.id);
-    // A location with nothing synced yet starts from yesterday.
+    const stop = stopAt.get(loc.id) ?? from;
+    // A location with nothing yet starts from yesterday.
     const next = first ? addDays(first, -1) : addDays(todayIn(loc.timezone || 'America/Los_Angeles'), -1);
-    if (next >= from) queue.push({ loc, next, lookups: null, done: 0 });
-    log(`${loc.id}: earliest synced ${first ?? 'none'}; ${next >= from ? `backfilling from ${next} toward ${from}` : 'history complete'}`);
+    if (next >= stop) queue.push({ loc, next, stop, lookups: null, done: 0 });
+    log(`${loc.id}: earliest ${what} ${first ?? 'none'}; ${next >= stop ? `backfilling from ${next} toward ${stop}` : 'history complete'}`);
   }
   if (!queue.length) {
-    log(`Backfill complete: every location has data back to ${from}`);
+    log(`Backfill complete: every location has ${what} data back to ${from} (or its first day of sales)`);
     return 0;
   }
 
@@ -161,13 +189,13 @@ async function backfill({ locations, toast, sink, syncDay }) {
         item.next = addDays(item.next, -1);
       } catch (err) {
         // Stop this location for tonight so a bad day is retried tomorrow
-        // instead of being skipped over (progress is read from sync_log).
+        // instead of being skipped over (progress is read from the database).
         failures++;
         log(`  ${item.loc.id} ${item.next}: FAILED - ${err.message}; stopping this location until the next run`);
         queue.splice(queue.indexOf(item), 1);
         continue;
       }
-      if (item.next < from) queue.splice(queue.indexOf(item), 1);
+      if (item.next < item.stop) queue.splice(queue.indexOf(item), 1);
     }
   }
   for (const loc of locations) {

@@ -9,7 +9,7 @@
 //   revenue), matching Toast's net sales. Tax, tips and service charges are
 //   tracked separately and are not part of net sales.
 
-import { hourIn } from './dates.js';
+import { clockIn } from './dates.js';
 
 const DEFERRED_SELECTION_TYPES = new Set([
   'TOAST_CARD_SELL',
@@ -233,17 +233,23 @@ export function aggregateOrders(orders, ctx) {
     daily.discounts += orderDisc;
     daily.net_sales += orderNet;
 
-    const hour = hourIn(order.openedDate || order.createdDate, tz);
+    const clock = clockIn(order.openedDate || order.createdDate, tz);
+    const hour = clock ? clock.hour : null;
     const minutes = order.guid ? ticketMinutes(order) : null;
     if (minutes !== null) {
       const channel = ticketChannel(order.source, order.diningOption?.guid && lk.diningBehaviors?.get(order.diningOption.guid));
       if (channel) tickets.push({ order_guid: String(order.guid), hour, channel, minutes });
     }
     if (hour !== null) {
-      const h = bump(hourly, hour, () => ({ hour, orders: 0, guests: 0, net_sales: 0 }));
+      // The hour's first half (:00-:29) too; the second half is the rest.
+      const h = bump(hourly, hour, () => ({ hour, orders: 0, guests: 0, net_sales: 0, orders_h1: 0, net_sales_h1: 0 }));
       h.orders += 1;
       h.guests += guests;
       h.net_sales += orderNet;
+      if (clock.minute < 30) {
+        h.orders_h1 += 1;
+        h.net_sales_h1 += orderNet;
+      }
     }
 
     const orderVals = { orders: 1, quantity: 0, gross_sales: orderGross, discounts: orderDisc, net_sales: orderNet };

@@ -24,6 +24,7 @@ const url = (q = '') => new URL(`https://x.test/api/forecast${q}`);
 let env;
 let db;
 beforeEach(() => {
+  half = null;
   db = new DatabaseSync(':memory:');
   for (const f of readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')).sort()) {
     db.exec(readFileSync(new URL(f, MIGRATIONS), 'utf8'));
@@ -75,10 +76,15 @@ const closeShape = (got, want) => {
   assert.deepEqual(Object.keys(got).sort(), Object.keys(want).sort());
   for (const k of Object.keys(want)) close(got[k], want[k]);
 };
-/** One store-day of hourly sales: { hour: sales }. */
-const hours = (id, date, byHour) => {
+/**
+ * One store-day of hourly sales: { hour: sales }, with `half` of each hour in
+ * its first half-hour, or null: synced before half-hours were recorded.
+ */
+let half = null;
+const hours = (id, date, byHour, firstHalf = half) => {
   for (const [hr, v] of Object.entries(byHour)) {
-    db.prepare('INSERT INTO hourly_sales (location_id, business_date, hour, net_sales) VALUES (?, ?, ?, ?)').run(id, date, Number(hr), v);
+    db.prepare('INSERT INTO hourly_sales (location_id, business_date, hour, net_sales, net_sales_h1) VALUES (?, ?, ?, ?, ?)')
+      .run(id, date, Number(hr), v, firstHalf === null ? null : v * firstHalf);
   }
 };
 const hoursUrl = (week) => new URL(`https://x.test/api/forecast/hours?week=${week}`);
@@ -122,6 +128,7 @@ test('the seasonal shift is kept within 1/3 to 3 and skips thin hours', () => {
 test('hours follow the same weeks last year, not the last 8 weeks', async () => {
   hourlyHistory();
   const r = await forecastHours(env, hoursUrl('2026-12-14'), user(['PL']), TODAY);
+  assert.equal(r.slotMinutes, 60); // no half-hours recorded yet: by the hour
   assert.deepEqual(Object.keys(r.days), ['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18', '2026-12-19', '2026-12-20']);
   assert.equal(r.days['2026-12-16'].stores.PL.basis, 'last-year');
   closeShape(r.days['2026-12-16'].stores.PL.shape, { 12: 0.5, 18: 0.5 });
@@ -161,7 +168,7 @@ test('returns the hourly sales booked so far that week, for the user\'s stores o
   hours('PL', '2026-12-17', { 11: 70 });  // after today: not returned
   hours('OC', '2026-12-14', { 12: 999 });
   const r = await forecastHours(env, hoursUrl('2026-12-14'), user(['PL']), TODAY);
-  assert.deepEqual(r.actual.map((x) => [x.location_id, x.business_date, x.hour]), [['PL', '2026-12-14', 12], ['PL', '2026-12-16', 11]]);
+  assert.deepEqual(r.actual.map((x) => [x.location_id, x.business_date, x.slot, x.net_sales]), [['PL', '2026-12-14', 12, 300], ['PL', '2026-12-16', 11, 50]]);
   assert.deepEqual(Object.keys(r.days[TODAY].stores), ['PL']);
   const later = await forecastHours(env, hoursUrl('2026-12-21'), user(['PL']), TODAY);
   assert.deepEqual(later.actual, []);
@@ -179,8 +186,44 @@ test('the week must be a Monday, and the user needs the sales section', async ()
 test("today's rest-of-day shape on the main forecast is the same as the hourly card's", async () => {
   hourlyHistory();
   const r = await forecast(env, url(), user(['PL', 'PB']), TODAY);
-  closeShape(r.today.hourShare.PL, { 12: 0.5, 18: 0.5 });
-  assert.equal(r.today.hourShare.PB, undefined);
+  assert.equal(r.today.slotMinutes, 60);
+  closeShape(r.today.slotShare.PL, { 12: 0.5, 18: 0.5 });
+  assert.equal(r.today.slotShare.PB, undefined);
   // The holiday calendar is only for the shapes.
   assert.equal(r.meta.holidays, undefined);
+});
+
+test('half-hours once every day the shapes read has them', async () => {
+  half = 0.4; // 40% of each hour in its first half
+  hourlyHistory();
+  const r = await forecastHours(env, hoursUrl('2026-12-14'), user(['PL', 'OC']), TODAY);
+  assert.equal(r.slotMinutes, 30);
+  closeShape(r.days['2026-12-16'].stores.PL.shape, { 12: 0.2, 12.5: 0.3, 18: 0.2, 18.5: 0.3 });
+  closeShape(r.days['2026-12-16'].stores.OC.shape, { 12: 0.2, 12.5: 0.3, 18: 0.2, 18.5: 0.3 });
+  const eve = await forecastHours(env, hoursUrl('2026-12-21'), user(['PL']), TODAY);
+  closeShape(eve.days['2026-12-24'].stores.PL.shape, { 11: 0.24, 11.5: 0.36, 12: 0.16, 12.5: 0.24 });
+  const main = await forecast(env, url(), user(['PL']), TODAY);
+  assert.equal(main.today.slotMinutes, 30);
+  closeShape(main.today.slotShare.PL, { 12: 0.2, 12.5: 0.3, 18: 0.2, 18.5: 0.3 });
+});
+
+test('booked sales come by the half-hour, and any day without them keeps the card by the hour', async () => {
+  half = 0.4;
+  hourlyHistory();
+  hours('PL', '2026-12-14', { 12: 300 }, 0.25);
+  hours('PL', '2026-12-16', { 11: 50 }, 1);
+  const r = await forecastHours(env, hoursUrl('2026-12-14'), user(['PL']), TODAY);
+  assert.equal(r.slotMinutes, 30);
+  assert.deepEqual(r.actual.map((x) => [x.business_date, x.slot, x.net_sales]),
+    [['2026-12-14', 12, 75], ['2026-12-14', 12.5, 225], ['2026-12-16', 11, 50], ['2026-12-16', 11.5, 0]]);
+  // This week's Tuesday was read before half-hours were recorded.
+  hours('PL', '2026-12-15', { 12: 100 }, null);
+  const mixed = await forecastHours(env, hoursUrl('2026-12-14'), user(['PL']), TODAY);
+  assert.equal(mixed.slotMinutes, 60);
+  closeShape(mixed.days['2026-12-16'].stores.PL.shape, { 12: 0.5, 18: 0.5 });
+  assert.deepEqual(mixed.actual.map((x) => [x.business_date, x.slot, x.net_sales]), [['2026-12-14', 12, 300], ['2026-12-15', 12, 100], ['2026-12-16', 11, 50]]);
+  // So does a sample day a year back that the re-pull hasn't reached.
+  hours('PL', '2025-11-26', { 12: 500, 18: 500 }, null);
+  const old = await forecastHours(env, hoursUrl('2026-12-21'), user(['PL']), TODAY);
+  assert.equal(old.slotMinutes, 60);
 });

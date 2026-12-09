@@ -1,8 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { aggregateLabor, aggregateOrders } from '../src/transform.js';
-import { dayStatements, lit, mixStatements } from '../src/sql.js';
-import { hourIn } from '../src/dates.js';
+import { readdirSync, readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { dayStatements, hourlyStatements, lit, mixStatements } from '../src/sql.js';
+import { clockIn, hourIn } from '../src/dates.js';
 
 const lookups = {
   diningOptions: new Map([['do-1', 'Dine In'], ['do-2', 'Take Out']]),
@@ -74,6 +76,51 @@ test('discounts keep names and approvers; hours use the location time zone', () 
   assert.equal(comp.amount, 4);
   assert.deepEqual(r.hourly.map((h) => h.hour), [12]);
   assert.equal(hourIn('2026-01-15T03:30:00.000Z', 'America/Los_Angeles'), 19);
+});
+
+test('hours keep their first half (:00-:29) for half-hour sales', () => {
+  const order = (guid, openedDate, price) => ({ guid, openedDate, numberOfGuests: 1, checks: [{ selections: [sel({ preDiscountPrice: price, price })] }] });
+  const r = aggregateOrders([
+    order('a', '2026-09-24T19:00:00.000+0000', 10), // 12:00 PDT
+    order('b', '2026-09-24T19:29:59.000+0000', 20), // 12:29
+    order('c', '2026-09-24T19:30:00.000+0000', 40), // 12:30
+    order('d', '2026-09-24T20:45:00.000+0000', 8), // 13:45
+  ], { timezone: 'America/Los_Angeles', lookups });
+  assert.deepEqual(r.hourly.map(({ hour, orders, net_sales, orders_h1, net_sales_h1 }) => [hour, orders, net_sales, orders_h1, net_sales_h1]),
+    [[12, 3, 70, 2, 30], [13, 1, 8, 0, 0]]);
+  assert.deepEqual(clockIn('2026-01-15T03:29:00.000Z', 'America/Los_Angeles'), { hour: 19, minute: 29 });
+  assert.deepEqual(clockIn('2026-01-15T03:29:00.000Z', 'Asia/Kolkata'), { hour: 8, minute: 59 }); // +5:30
+  assert.equal(clockIn('not a date', 'America/Los_Angeles'), null);
+});
+
+test('hourlyStatements rewrites one day of hourly sales and leaves the rest alone', () => {
+  const db = new DatabaseSync(':memory:');
+  const dir = new URL('../../db/migrations/', import.meta.url);
+  for (const f of readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) db.exec(readFileSync(new URL(f, dir), 'utf8'));
+  db.exec(`INSERT INTO locations (id, name) VALUES ('PL', 'Point Loma'), ('PB', 'Pacific Beach');
+    INSERT INTO hourly_sales (location_id, business_date, hour, orders, guests, net_sales) VALUES
+    ('PL','2026-05-16',11,3,4,90), ('PL','2026-05-16',12,5,6,150), ('PL','2026-05-16',22,1,1,9),
+    ('PL','2026-05-17',12,7,7,210), ('PB','2026-05-16',12,2,2,60);
+    INSERT INTO daily_sales (location_id, business_date, net_sales) VALUES ('PL','2026-05-16',249);`);
+  const sales = { hourly: [
+    { hour: 11, orders: 3, guests: 4, net_sales: 90, orders_h1: 1, net_sales_h1: 25 },
+    { hour: 12, orders: 5, guests: 6, net_sales: 150, orders_h1: 3, net_sales_h1: 95.5 },
+  ] };
+  const sql = hourlyStatements('PL', '2026-05-16', sales);
+  assert.doesNotMatch(sql.join('\n'), /daily_sales|sales_mix|item_sales|labor/);
+  db.exec(sql.join('\n'));
+  const rows = db.prepare('SELECT location_id, business_date, hour, orders, net_sales, orders_h1, net_sales_h1 FROM hourly_sales ORDER BY 1, 2, 3').all()
+    .map((r) => Object.values(r));
+  assert.deepEqual(rows, [
+    ['PB', '2026-05-16', 12, 2, 60, null, null],
+    ['PL', '2026-05-16', 11, 3, 90, 1, 25],
+    ['PL', '2026-05-16', 12, 5, 150, 3, 95.5], // the 10pm hour no longer in Toast is gone
+    ['PL', '2026-05-17', 12, 7, 210, null, null],
+  ]);
+  assert.equal(db.prepare('SELECT net_sales FROM daily_sales').get().net_sales, 249);
+  // A day with no sales left clears its hours.
+  db.exec(hourlyStatements('PL', '2026-05-17', { hourly: [] }).join('\n'));
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM hourly_sales WHERE business_date='2026-05-17'").get().n, 0);
 });
 
 test('orders without a revenue center go to the one that starts their dining option', () => {
