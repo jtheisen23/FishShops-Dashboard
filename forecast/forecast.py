@@ -220,6 +220,9 @@ for mk, cal in SCHOOL.items():
                 wins.append(dict(market=mk, kind="Spring break" if kind == "spring" else "Summer vacation", start=a, end=b))
 dump("tourism_windows", sorted(wins, key=lambda x: x["start"]))
 
+# holiday calendar: the dashboard spreads a holiday over its hours the way the same holiday went a year earlier
+dump("holidays", [dict(holiday=h, date=d.strftime("%Y-%m-%d")) for h, d in M.HOL.sort_values("date").itertuples(index=False)])
+
 for f in sorted(os.listdir("assets")): print(f, os.path.getsize("assets/" + f))
 print(sc_model.round(3)); print(sc_naive.round(3)); print({k: {a: round(b, 3) for a, b in v.items()} for k, v in yr_test.items()})
 print([x for x in prow if x["level"] != "period" and x["locationId"] in ("ALL", "OC")])

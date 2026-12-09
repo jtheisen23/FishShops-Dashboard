@@ -415,29 +415,40 @@ export function deltaNode(value, { invert = false, formatter = fmt.signedPct } =
 }
 
 const pacificClock = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', minute: 'numeric', hourCycle: 'h23' });
+
+/** Sales hours before 5am belong to the night after the business date, so they sort after 11pm. */
+export const lateHour = (h) => (Number(h) < 5 ? Number(h) + 24 : Number(h));
+
+/**
+ * How far the business day had got when Toast was last read (`syncedAt`), in
+ * hours from its morning (late night runs past 24). `date` is the business
+ * date (Pacific); a read early that morning, before opening, leaves the whole
+ * day, and a read after midnight counts as late night. No read yet today:
+ * -Infinity, the whole day is still to come.
+ */
+export function syncCut(syncedAt, date) {
+  const t = parseStamp(syncedAt);
+  if (!t) return -Infinity;
+  const syncDate = pacificDate.format(t);
+  if (date && syncDate < date) return -Infinity;
+  const [hh, mm] = pacificClock.format(t).split(':').map(Number);
+  const nextDay = date ? syncDate > date : hh % 24 < 5;
+  return (nextDay ? (hh % 24) + 24 : hh % 24) + mm / 60;
+}
+
+/** Part of an hour's sales still to come after `cut` (from syncCut): 1 not started, 0 over. */
+export const restOfHour = (hour, cut) => Math.min(1, Math.max(0, lateHour(hour) + 1 - cut));
+
 /**
  * Share of a day's sales still to come after `syncedAt` (when Toast was last
- * read), from the store's usual share of sales by hour. Sales hours before 5am
- * belong to the night after the business date. `date` is the business date
- * (Pacific); a read early that morning, before opening, leaves the whole day,
- * and a read after midnight counts as late night. No read yet today: the
- * whole day is still to come.
+ * read), from the store's usual share of sales by hour (see syncCut).
  */
 export function remainingShare(shares, syncedAt, date) {
   const entries = Object.entries(shares || {});
   if (!entries.length) return null;
-  const t = parseStamp(syncedAt);
-  if (!t) return 1;
-  const syncDate = pacificDate.format(t);
-  if (date && syncDate < date) return 1;
-  const [hh, mm] = pacificClock.format(t).split(':').map(Number);
-  const late = (h) => (h < 5 ? h + 24 : h);
-  const nextDay = date ? syncDate > date : hh % 24 < 5;
-  const cut = (nextDay ? (hh % 24) + 24 : hh % 24) + mm / 60;
+  const cut = syncCut(syncedAt, date);
+  if (cut === -Infinity) return 1;
   let rest = 0;
-  for (const [h, share] of entries) {
-    const start = late(Number(h));
-    rest += share * Math.min(1, Math.max(0, start + 1 - cut));
-  }
+  for (const [h, share] of entries) rest += share * restOfHour(h, cut);
   return Math.min(1, Math.max(0, rest));
 }
