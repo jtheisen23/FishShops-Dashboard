@@ -132,7 +132,7 @@ export function fmtStamp(s, timeZone, { withZone = false } = {}) {
   return d ? stampFormat(timeZone, withZone).format(d) : '';
 }
 export function fmtRange(p) {
-  if (!p) return '';
+  if (!p?.start || !p?.end) return '';
   if (p.start === p.end) return `${fmtWeekday(p.start)} ${fmtDateLong(p.start)}`;
   return `${fmtDateLong(p.start)} – ${fmtDateLong(p.end)}`;
 }

@@ -92,6 +92,8 @@ function writeState() {
 function resolvedPeriods() {
   const current = state.preset === 'custom' ? { start: state.start, end: state.end } : presetRange(state.preset);
   let compare = null;
+  // A custom range with a date cleared has nothing to compare against yet.
+  if (!current?.start || !current?.end) return { current, compare };
   if (state.cmp === 'custom') compare = state.cstart && state.cend ? { start: state.cstart, end: state.cend } : null;
   else if (state.cmp !== 'none') {
     // A period still in progress is compared over the days it has had so far.
@@ -116,11 +118,13 @@ function buildFilters() {
   cmp.replaceChildren(...COMPARES.map(([k, label]) => h('option', { value: k }, label)));
 
   preset.addEventListener('change', () => {
+    // Read the range on screen before switching: a custom range has no dates
+    // of its own until they're filled in here.
+    const shown = resolvedPeriods().current;
     state.preset = preset.value;
     if (state.preset === 'custom') {
-      const cur = resolvedPeriods().current;
-      state.start = state.start || cur?.start || localToday();
-      state.end = state.end || cur?.end || localToday();
+      state.start = state.start || shown?.start || localToday();
+      state.end = state.end || shown?.end || localToday();
     }
     state.grain = defaultGrain(resolvedPeriods().current);
     update();
@@ -161,7 +165,7 @@ function buildFilters() {
         },
         title: 'Click to toggle · Alt/⌘-click to show only this location',
       }, h('span', { class: 'dot' }), l.name)),
-    allLocations.length > 2 ? h('button', { type: 'button', class: 'chip', onclick: () => { state.locs = allLocations.map((l) => l.id); update(); } }, 'All') : null,
+    ...(allLocations.length > 2 ? [h('button', { type: 'button', class: 'chip', onclick: () => { state.locs = allLocations.map((l) => l.id); update(); } }, 'All')] : []),
   );
 }
 
@@ -183,7 +187,7 @@ function syncFilters() {
   const { current, compare } = resolvedPeriods();
   $('period-label').replaceChildren(
     h('div', {}, h('b', {}, fmtRange(current))),
-    compare ? h('div', {}, `vs ${fmtRange(compare)}`) : null,
+    ...(compare ? [h('div', {}, `vs ${fmtRange(compare)}`)] : []),
   );
   // Filters don't apply on the admin tab.
   document.querySelector('.filters').hidden = state.tab === 'admin';
