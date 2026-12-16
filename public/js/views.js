@@ -1928,17 +1928,25 @@ export async function forecast(ctx) {
   const dayRow = new Map();
   hourly.onShow((day) => dayRow.forEach((tr, d) => tr.classList.toggle('picked', d === day)));
 
-  // This week also splits each day into what Toast has booked and what's still
-  // forecast (they add up to Total, like the "This week" tile). Later weeks are all forecast.
+  // This week also shows each day's booked sales beside the day's forecast, and
+  // for finished days how far off the forecast was. Later weeks are all forecast.
   const showSplit = W === thisMon;
   const bookedDay = (d) => sum(ids.map((id) => bookedPart(id, d)));
-  const restDay = (d) => sum(ids.map((id) => restPart(id, d)));
+  const forecastDay = (d) => sum(ids.map((id) => fcDay(id, d)));
+  // Finished days only, on the stores that have both (a store missing from Toast doesn't skew it).
+  const vsForecast = (days) => {
+    const pairs = ids.flatMap((id) => days.filter((d) => booked(id, d) && fcDay(id, d) !== null).map((d) => [id, d]));
+    if (!pairs.length) return null;
+    return change(sum(pairs.map(([id, d]) => act.get(key(id, d)))), sum(pairs.map(([id, d]) => fcDay(id, d))));
+  };
   const splitHead = showSplit ? [
     h('th', { title: 'Sales Toast has recorded (today: so far)' }, 'Booked'),
-    h('th', { title: 'Forecast still to come (today: the rest of the day)' }, 'Forecast'),
+    h('th', { title: "The day's forecast" }, 'Forecast'),
+    h('th', { title: 'Booked vs forecast, for finished days' }, 'vs forecast'),
   ] : [];
-  const splitBlank = () => (showSplit ? [h('td', {}), h('td', {})] : []);
-  const headRow = h('tr', {}, h('th', { class: 'text' }, 'Day'), ids.map((id) => h('th', {}, ctx.loc(id).name)), splitHead, h('th', {}, 'Total'), h('th', { class: 'text' }, "What's moving it"));
+  const splitBlank = () => (showSplit ? [h('td', {}), h('td', {}), h('td', {})] : []);
+  const headRow = h('tr', {}, h('th', { class: 'text' }, 'Day'), ids.map((id) => h('th', {}, ctx.loc(id).name)), splitHead,
+    h('th', { title: showSplit ? 'Booked days, plus today so far and the forecast for the rest' : null }, 'Total'), h('th', { class: 'text' }, "What's moving it"));
   const dayRows = days7(W).map((d) => {
     const vals = ids.map((id) => dayValue(id, d));
     const tags = new Set();
@@ -1957,7 +1965,8 @@ export async function forecast(ctx) {
               : fmt.money(vals[i]))),
       showSplit ? [
         h('td', { title: d === today ? 'Sales so far today (Toast)' : 'Booked (Toast)' }, closed ? '—' : fmt.money(bookedDay(d))),
-        h('td', { title: d === today ? 'Forecast for the rest of today' : 'Forecast' }, closed ? '—' : fmt.money(restDay(d))),
+        h('td', { title: "The day's forecast" }, closed ? '—' : fmt.money(forecastDay(d))),
+        h('td', { title: d < today ? 'Booked vs forecast' : d === today ? 'Today is still going' : '' }, d < today && !closed ? deltaNode(vsForecast([d])) : ''),
       ] : [],
       h('td', {}, closed ? '—' : fmt.money(sum(vals))),
       h('td', { class: 'text muted', style: { whiteSpace: 'normal', minWidth: '14em' } }, [...tags].filter((t) => t !== 'Closed').join('; ')));
@@ -1967,7 +1976,11 @@ export async function forecast(ctx) {
   const rangeCell = (r, f) => h('td', {}, r ? fmt.money(r[f]) : '—');
   const footRows = [
     h('tr', { class: 'total' }, h('td', { class: 'text' }, 'Week total'), ids.map((id) => h('td', {}, fmt.money(storeTotals[id]))),
-      showSplit ? [h('td', {}, fmt.money(sum(days7(W).map(bookedDay)))), h('td', {}, fmt.money(sum(days7(W).map(restDay))))] : [],
+      showSplit ? [
+        h('td', {}, fmt.money(sum(days7(W).map(bookedDay)))),
+        h('td', { title: "The week's forecast" }, fmt.money(sum(days7(W).map(forecastDay)))),
+        h('td', { title: 'Finished days so far: booked vs forecast' }, deltaNode(vsForecast(days7(W).filter((d) => d < today)))),
+      ] : [],
       h('td', {}, fmt.money(weekTotal)), h('td', {})),
     h('tr', { class: 'child-row' }, h('td', { class: 'text' }, 'Low (80%)'), ids.map((id) => rangeCell(wk.get(key(id, W)), 'lo80')), splitBlank(), rangeCell(allRange, 'lo80'), h('td', {})),
     h('tr', { class: 'child-row' }, h('td', { class: 'text' }, 'High (80%)'), ids.map((id) => rangeCell(wk.get(key(id, W)), 'hi80')), splitBlank(), rangeCell(allRange, 'hi80'), h('td', {})),
@@ -1978,7 +1991,7 @@ export async function forecast(ctx) {
   ];
   const weekTable = h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, headRow), h('tbody', {}, dayRows), h('tfoot', {}, footRows)));
   const fw = fiscalOf(W);
-  const weekSub = `${fmtDateLong(W)} – ${fmtDateLong(addDays(W, 6))} · fiscal ${fw.year}, period ${fw.period}, week ${fw.week}${showSplit ? ' · Booked = sales in Toast (today: so far), Forecast = what\'s still to come; bold = a booked day' : ''} · pick a day to see it ${byWhat}`;
+  const weekSub = `${fmtDateLong(W)} – ${fmtDateLong(addDays(W, 6))} · fiscal ${fw.year}, period ${fw.period}, week ${fw.week}${showSplit ? ' · Booked = sales in Toast (today: so far); vs forecast = how far finished days landed from the forecast' : ''} · pick a day to see it ${byWhat}`;
 
   // ---- KPI tiles
   const comingTotal = weeks.includes(comingMon) ? sum(ids.map((id) => forecastWeek(id, comingMon))) : null;
