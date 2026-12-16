@@ -1928,7 +1928,17 @@ export async function forecast(ctx) {
   const dayRow = new Map();
   hourly.onShow((day) => dayRow.forEach((tr, d) => tr.classList.toggle('picked', d === day)));
 
-  const headRow = h('tr', {}, h('th', { class: 'text' }, 'Day'), ids.map((id) => h('th', {}, ctx.loc(id).name)), h('th', {}, 'Total'), h('th', { class: 'text' }, "What's moving it"));
+  // This week also splits each day into what Toast has booked and what's still
+  // forecast (they add up to Total, like the "This week" tile). Later weeks are all forecast.
+  const showSplit = W === thisMon;
+  const bookedDay = (d) => sum(ids.map((id) => bookedPart(id, d)));
+  const restDay = (d) => sum(ids.map((id) => restPart(id, d)));
+  const splitHead = showSplit ? [
+    h('th', { title: 'Sales Toast has recorded (today: so far)' }, 'Booked'),
+    h('th', { title: 'Forecast still to come (today: the rest of the day)' }, 'Forecast'),
+  ] : [];
+  const splitBlank = () => (showSplit ? [h('td', {}), h('td', {})] : []);
+  const headRow = h('tr', {}, h('th', { class: 'text' }, 'Day'), ids.map((id) => h('th', {}, ctx.loc(id).name)), splitHead, h('th', {}, 'Total'), h('th', { class: 'text' }, "What's moving it"));
   const dayRows = days7(W).map((d) => {
     const vals = ids.map((id) => dayValue(id, d));
     const tags = new Set();
@@ -1945,6 +1955,10 @@ export async function forecast(ctx) {
           : booked(id, d) ? h('b', {}, fmt.money(vals[i]))
             : partial(id, d) ? h('div', {}, fmt.money(vals[i]), h('div', { class: 'muted small' }, h('b', {}, fmt.money(bookedPart(id, d))), ' so far'))
               : fmt.money(vals[i]))),
+      showSplit ? [
+        h('td', { title: d === today ? 'Sales so far today (Toast)' : 'Booked (Toast)' }, closed ? '—' : fmt.money(bookedDay(d))),
+        h('td', { title: d === today ? 'Forecast for the rest of today' : 'Forecast' }, closed ? '—' : fmt.money(restDay(d))),
+      ] : [],
       h('td', {}, closed ? '—' : fmt.money(sum(vals))),
       h('td', { class: 'text muted', style: { whiteSpace: 'normal', minWidth: '14em' } }, [...tags].filter((t) => t !== 'Closed').join('; ')));
     dayRow.set(d, tr);
@@ -1952,17 +1966,19 @@ export async function forecast(ctx) {
   });
   const rangeCell = (r, f) => h('td', {}, r ? fmt.money(r[f]) : '—');
   const footRows = [
-    h('tr', { class: 'total' }, h('td', { class: 'text' }, 'Week total'), ids.map((id) => h('td', {}, fmt.money(storeTotals[id]))), h('td', {}, fmt.money(weekTotal)), h('td', {})),
-    h('tr', { class: 'child-row' }, h('td', { class: 'text' }, 'Low (80%)'), ids.map((id) => rangeCell(wk.get(key(id, W)), 'lo80')), rangeCell(allRange, 'lo80'), h('td', {})),
-    h('tr', { class: 'child-row' }, h('td', { class: 'text' }, 'High (80%)'), ids.map((id) => rangeCell(wk.get(key(id, W)), 'hi80')), rangeCell(allRange, 'hi80'), h('td', {})),
+    h('tr', { class: 'total' }, h('td', { class: 'text' }, 'Week total'), ids.map((id) => h('td', {}, fmt.money(storeTotals[id]))),
+      showSplit ? [h('td', {}, fmt.money(sum(days7(W).map(bookedDay)))), h('td', {}, fmt.money(sum(days7(W).map(restDay))))] : [],
+      h('td', {}, fmt.money(weekTotal)), h('td', {})),
+    h('tr', { class: 'child-row' }, h('td', { class: 'text' }, 'Low (80%)'), ids.map((id) => rangeCell(wk.get(key(id, W)), 'lo80')), splitBlank(), rangeCell(allRange, 'lo80'), h('td', {})),
+    h('tr', { class: 'child-row' }, h('td', { class: 'text' }, 'High (80%)'), ids.map((id) => rangeCell(wk.get(key(id, W)), 'hi80')), splitBlank(), rangeCell(allRange, 'hi80'), h('td', {})),
     h('tr', { class: 'child-row' }, h('td', { class: 'text' }, sameStores.length < ids.length ? 'Same week last year (stores open then)' : 'Same week last year'),
-      ids.map((id) => h('td', {}, fmt.money(lyTotals[id]))), h('td', {}, fmt.money(lyTotal)), h('td', {})),
+      ids.map((id) => h('td', {}, fmt.money(lyTotals[id]))), splitBlank(), h('td', {}, fmt.money(lyTotal)), h('td', {})),
     h('tr', { class: 'child-row' }, h('td', { class: 'text' }, 'Change vs last year'),
-      ids.map((id) => h('td', {}, deltaNode(change(storeTotals[id], lyTotals[id])))), h('td', {}, deltaNode(sameStoreChange)), h('td', {})),
+      ids.map((id) => h('td', {}, deltaNode(change(storeTotals[id], lyTotals[id])))), splitBlank(), h('td', {}, deltaNode(sameStoreChange)), h('td', {})),
   ];
   const weekTable = h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, headRow), h('tbody', {}, dayRows), h('tfoot', {}, footRows)));
   const fw = fiscalOf(W);
-  const weekSub = `${fmtDateLong(W)} – ${fmtDateLong(addDays(W, 6))} · fiscal ${fw.year}, period ${fw.period}, week ${fw.week}${W === thisMon ? ' · bold = booked in Toast; today = sales so far + forecast for the rest of the day' : ''} · pick a day to see it ${byWhat}`;
+  const weekSub = `${fmtDateLong(W)} – ${fmtDateLong(addDays(W, 6))} · fiscal ${fw.year}, period ${fw.period}, week ${fw.week}${showSplit ? ' · Booked = sales in Toast (today: so far), Forecast = what\'s still to come; bold = a booked day' : ''} · pick a day to see it ${byWhat}`;
 
   // ---- KPI tiles
   const comingTotal = weeks.includes(comingMon) ? sum(ids.map((id) => forecastWeek(id, comingMon))) : null;
