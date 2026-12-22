@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { aggregateShifts, localDate, localMidnightUtc, matchLocations } from '../src/sevenshifts.js';
+import { aggregateShifts, gmUserIds, localDate, localMidnightUtc, matchLocations } from '../src/sevenshifts.js';
 
 const tz = 'America/Los_Angeles';
 
@@ -37,5 +37,23 @@ test('aggregateShifts sums hours and cost by local date and role', () => {
   assert.equal(localDate('2026-10-02T00:00:00Z', tz), '2026-10-01');
   assert.deepEqual(rows, [
     { business_date: '2026-10-01', role: 'Server', shifts: 2, hours: 11, cost: 6 * 16.5 + 5 * 18, open_shifts: 1, open_hours: 4, employees: 2 },
+  ]);
+});
+
+test('aggregateShifts counts hours but no cost for GMs and salaried employees', () => {
+  const roles = new Map([[10, 'Shift Capt'], [12, 'General Manager']]);
+  const at = { start: '2026-12-14T18:00:00Z', end: '2026-12-15T02:00:00Z' };
+  const shifts = [
+    { ...at, user_id: 1, role_id: 10, hourly_wage: 200000 }, // weekly salary in the hourly field
+    { ...at, user_id: 2, role_id: 10, hourly_wage: 2000 },
+    { ...at, user_id: 3, role_id: 12, hourly_wage: 1690 },
+    { ...at, user_id: 4, role_id: 10 }, // weekly salary from the wage lookup
+    { ...at, user_id: 5, role_id: 10, hourly_wage: 2500 }, // GM covering another role at an ordinary wage
+  ];
+  const gmIds = gmUserIds([{ id: 2, type: 'manager' }, { id: 5, type: 'employer' }]);
+  const rows = aggregateShifts(shifts, { timeZone: tz, roles, wageFor: (s) => (s.user_id === 4 ? 200000 : 0), gmIds });
+  assert.deepEqual(rows.map((r) => [r.role, r.shifts, r.hours, r.cost]), [
+    ['Shift Capt', 4, 32, 160],
+    ['General Manager', 1, 8, 0],
   ]);
 });

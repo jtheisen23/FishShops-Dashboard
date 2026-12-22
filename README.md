@@ -153,7 +153,10 @@ schedule keeps only the 4:40am 7-day re-sync as a backup.
 **7shifts:** the *7shifts* tab (users with the **7shifts** box ticked in Admin, for their own locations; Toast labor and sales figures follow the Labor and Sales permissions) compares scheduled labor from 7shifts with actual
 labor from Toast and shows the next 14 days of schedule. Add a GitHub secret
 `SEVENSHIFTS_ACCESS_TOKEN` (7shifts → Settings → Developer tools → Access tokens); each Toast sync
-then also loads published shifts for the last few days and the next 14. Run *Actions → 7shifts
+then also loads published shifts for the last few days and the next 14. GMs add
+scheduled hours but no dollars, whatever role they work: anyone whose 7shifts user type is *employer*,
+any shift in the General Manager role, and any wage above $100/hour (a salary, not an hourly rate), because Toast has no wage for GMs either. To reload past schedules, run
+*Toast sync* with a start date and *sevenshifts_only* ticked. Run *Actions → 7shifts
 connection check* to confirm the token and how 7shifts locations match the dashboard's (names are
 matched; add `"sevenShiftsId": <id>` to a location in `LOCATIONS_JSON` to pin one). File Toast jobs
 under 7shifts roles in *Admin → Category groups → Labor jobs*; the Labor and 7shifts tabs then group

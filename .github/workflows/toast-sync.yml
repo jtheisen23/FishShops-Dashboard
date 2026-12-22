@@ -29,6 +29,10 @@ on:
         description: 'Only rewrite revenue center sales for the dates (cheap re-pull; skips labor and 7shifts)'
         type: boolean
         default: false
+      sevenshifts_only:
+        description: 'Only reload the 7shifts schedule and log book for the dates (skips Toast)'
+        type: boolean
+        default: false
 
 # Each kind of run (start date + locations + days) gets its own queue, so an
 # hourly run can't displace a queued nightly or backfill run.
@@ -50,6 +54,7 @@ jobs:
           node-version: 22
       # The ETL has no npm dependencies, so there is nothing to install.
       - name: Sync Toast data into D1
+        if: ${{ !inputs.sevenshifts_only }}
         env:
           TOAST_CLIENT_ID: ${{ secrets.TOAST_CLIENT_ID }}
           TOAST_CLIENT_SECRET: ${{ secrets.TOAST_CLIENT_SECRET }}

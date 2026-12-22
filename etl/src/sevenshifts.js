@@ -98,10 +98,9 @@ export class SevenShiftsClient {
     return this.list(`/v2/company/${companyId}/log_book_comments`, { log_book_ids: postIds.join(',') });
   }
 
-  /** id -> display name for every user in the company. */
-  async userNames(companyId) {
-    const users = await this.list(`/v2/company/${companyId}/users`);
-    return new Map(users.map((u) => [u.id, displayName(u)]));
+  /** Every user in the company. */
+  users(companyId) {
+    return this.list(`/v2/company/${companyId}/users`);
   }
 
   /** Current wages of one user; used when a shift has no wage on it. */
@@ -181,12 +180,35 @@ export function shiftWage(s, userWage) {
   return cents / 100;
 }
 
+/** Ids of the GMs: the people whose 7shifts user type is "employer". */
+export function gmUserIds(users) {
+  return new Set(users.filter((u) => String(u.type ?? '').toLowerCase() === 'employer').map((u) => u.id));
+}
+
+/** Roles whose shifts count hours but no cost, matching Toast, where GMs have no wage. */
+const SALARIED_ROLES = new Set(['general manager']);
+
+/**
+ * 7shifts can report a salaried employee's weekly pay in the hourly wage field.
+ * Anything above this many dollars an hour is taken as a salary.
+ */
+const MAX_HOURLY_WAGE = 100;
+
+/** Dollars per hour a shift adds to scheduled labor: 0 for GMs (in any role) and salaried pay. */
+function costRate(s, role, userWage, gmIds) {
+  if (gmIds.has(s.user_id) || SALARIED_ROLES.has(role.trim().toLowerCase())) return 0;
+  const wage = shiftWage(s, userWage);
+  return wage > MAX_HOURLY_WAGE ? 0 : wage;
+}
+
 /**
  * Turns shifts into rows of { business_date, role, shifts, employees, hours,
  * cost, open_shifts, open_hours } for one location. Shifts are dated by their
- * local start time. `excludedRoles` are lower-cased names to leave out.
+ * local start time. Shifts worked by `gmIds`, in any
+ * role, and salaried shifts add hours but no cost. `excludedRoles` are
+ * lower-cased names to leave out.
  */
-export function aggregateShifts(shifts, { timeZone, roles, wageFor = () => 0, excludedRoles = [] }) {
+export function aggregateShifts(shifts, { timeZone, roles, wageFor = () => 0, excludedRoles = [], gmIds = new Set() }) {
   const skip = new Set(excludedRoles.map((r) => r.toLowerCase()));
   const roleName = (id) => roles.get(id) || (id ? `Role ${id}` : 'No role');
   const groups = new Map();
@@ -213,7 +235,7 @@ export function aggregateShifts(shifts, { timeZone, roles, wageFor = () => 0, ex
     g.shifts++;
     g.users.add(s.user_id);
     g.hours += hours;
-    g.cost += hours * shiftWage(s, wageFor(s));
+    g.cost += hours * costRate(s, role, wageFor(s), gmIds);
   }
   return [...groups.values()].map(({ users, ...g }) => ({
     ...g,

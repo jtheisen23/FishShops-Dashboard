@@ -15,7 +15,7 @@ import { appendFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { addDays, parseDate, todayIn } from './dates.js';
 import { loadLocations } from './config.js';
-import { aggregateShifts, localMidnightUtc, matchLocations, SevenShiftsClient } from './sevenshifts.js';
+import { aggregateShifts, displayName, gmUserIds, localMidnightUtc, matchLocations, SevenShiftsClient } from './sevenshifts.js';
 import { lit } from './sql.js';
 import { D1Sink, FileSink } from './sink.js';
 
@@ -55,7 +55,10 @@ async function main() {
   const company = await client.company();
   const pairs = matchLocations(locations, await client.locations(company.id));
   let failures = 0;
-  let names = null; // user id -> name, loaded once if the log book is synced
+  const users = await client.users(company.id);
+  const names = new Map(users.map((u) => [u.id, displayName(u)]));
+  const gmIds = gmUserIds(users);
+  if (!gmIds.size) log('No 7shifts users of type "employer" found; GMs are only recognized by role or salary');
 
   for (const { loc, remote } of pairs) {
     if (!remote) {
@@ -66,7 +69,7 @@ async function main() {
     const tz = loc.timezone || remote.timezone || 'America/Los_Angeles';
     const { start, end } = dateRange(tz);
     try {
-      const rows = await syncLocation(client, company.id, remote, tz, start, end);
+      const rows = await syncLocation(client, company.id, remote, tz, start, end, gmIds);
       await sink.write(statements(loc.id, start, end, rows));
       const hours = rows.reduce((s, r) => s + r.hours, 0);
       const cost = rows.reduce((s, r) => s + r.cost, 0);
@@ -77,7 +80,6 @@ async function main() {
     }
     if (args['skip-logbook']) continue;
     try {
-      names ??= await client.userNames(company.id);
       const today = todayIn(tz);
       const lbEnd = end < today ? end : today; // no entries for future days
       const posts = await logBook(client, company.id, remote, args['logbook-all'] ? null : { start, end: lbEnd }, names);
@@ -93,7 +95,7 @@ async function main() {
   if (failures) process.exitCode = 1;
 }
 
-async function syncLocation(client, companyId, remote, tz, start, end) {
+async function syncLocation(client, companyId, remote, tz, start, end, gmIds) {
   const roleRows = await client.roles(companyId, remote.id);
   const roles = new Map(roleRows.map((r) => [r.id, r.name]));
   const shifts = await client.shifts(
@@ -118,7 +120,7 @@ async function syncLocation(client, companyId, remote, tz, start, end) {
     const list = (wages.get(s.user_id) || []).filter((w) => !w.wage_type || w.wage_type === 'hourly');
     return (list.find((w) => w.role_id === s.role_id) || list[0])?.wage_cents ?? 0;
   };
-  return aggregateShifts(shifts, { timeZone: tz, roles, wageFor, excludedRoles: EXCLUDED_ROLES });
+  return aggregateShifts(shifts, { timeZone: tz, roles, wageFor, excludedRoles: EXCLUDED_ROLES, gmIds });
 }
 
 /** Log book posts with category names, author names and comments attached. */

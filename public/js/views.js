@@ -1228,7 +1228,7 @@ export async function sevenShifts(ctx) {
   const synced = data.sync.map((r) => r.synced_at).sort().pop();
   const node = h('div', {},
     h('div', { class: 'notice' },
-      `Scheduled = published 7shifts shifts (open shifts counted separately).${hasActual ? ' Actual = Toast time entries. Register is left out of both.' : ''} Last 7shifts sync ${new Date(synced).toLocaleString()}.`),
+      `Scheduled = published 7shifts shifts (open shifts counted separately; GMs add hours but no $, in any role).${hasActual ? ' Actual = Toast time entries. Register is left out of both.' : ''} Last 7shifts sync ${new Date(synced).toLocaleString()}.`),
     tiles,
     card(hasActual ? 'Scheduled vs actual by day' : 'Scheduled by day', fmtRange(ctx.q.current), metricSeg, dailyEl),
     card('By location', fmtRange(ctx.q.current), csvButton(() => locTable), locTable.el),
